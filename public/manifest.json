@@ -1,0 +1,9 @@
+{
+  "name": "My Piano Tutor",
+  "short_name": "PianoTutor",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#060913",
+  "theme_color": "#10b981",
+  "start_url": "/"
+}
