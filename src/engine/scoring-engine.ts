@@ -5,6 +5,7 @@ import type {
   MeasurePerformance,
   NoteEvent,
   PerformanceRank,
+  PracticePlayMode,
   ScoreNote,
   SongDocument,
 } from '@/types/music';
@@ -18,12 +19,21 @@ const BASE_POINTS: Record<Exclude<HitJudgment, 'MISS'>, number> = {
   GOOD: 70,
   OK: 30,
 };
+const WAIT_CHORD_WINDOW_MS = 35;
+const EXPRESSIVE_BONUS_POINTS = 25;
 
 type LoopRange = { startMeasure: number; endMeasure: number } | null;
 
 interface ScoringOptions {
   latencyOffsetMs?: number;
   loopRange?: LoopRange;
+  practiceMode?: PracticePlayMode;
+}
+
+function velocityMatchesDynamic(velocity: number, dynamic: 'p' | 'mf' | 'f'): boolean {
+  if (dynamic === 'p') return velocity <= 0.5;
+  if (dynamic === 'mf') return velocity >= 0.35 && velocity <= 0.82;
+  return velocity >= 0.65;
 }
 
 function pitchClassOf(midiNote: number): number {
@@ -83,11 +93,14 @@ export class ScoringEngine {
   private milestoneBanner: string | null = null;
   private lastAdvanceTimeMs: number | null = null;
   private feedbackSeq = 0;
+  private practiceMode: PracticePlayMode = 'performance';
+  private expressiveHits = 0;
 
   constructor(song: SongDocument, options?: ScoringOptions) {
     this.song = song;
     this.latencyOffsetMs = options?.latencyOffsetMs ?? 0;
     this.loopRange = options?.loopRange ?? null;
+    this.practiceMode = options?.practiceMode ?? 'performance';
     this.rebuildPlayableNotes();
   }
 
@@ -101,6 +114,9 @@ export class ScoringEngine {
     if (options && 'loopRange' in options) {
       this.loopRange = options.loopRange ?? null;
     }
+    if (options?.practiceMode) {
+      this.practiceMode = options.practiceMode;
+    }
     this.evaluated.clear();
     this.score = 0;
     this.streak = 0;
@@ -113,11 +129,43 @@ export class ScoringEngine {
     this.milestoneBanner = null;
     this.lastAdvanceTimeMs = null;
     this.feedbackSeq = 0;
+    this.expressiveHits = 0;
     this.rebuildPlayableNotes();
   }
 
   setLatencyOffsetMs(ms: number): void {
     this.latencyOffsetMs = ms;
+  }
+
+  setPracticeMode(mode: PracticePlayMode): void {
+    this.practiceMode = mode;
+  }
+
+  getPracticeMode(): PracticePlayMode {
+    return this.practiceMode;
+  }
+
+  getWaitingNotes(currentSongTimeMs: number): ScoreNote[] {
+    if (this.practiceMode !== 'explorer') {
+      return [];
+    }
+
+    let t0 = Number.POSITIVE_INFINITY;
+    for (const note of this.playableNotes) {
+      if (!this.evaluated.has(note.id) && note.startTimeMs < t0) {
+        t0 = note.startTimeMs;
+      }
+    }
+    if (!Number.isFinite(t0) || currentSongTimeMs < t0) {
+      return [];
+    }
+
+    return this.playableNotes.filter(
+      (note) =>
+        !this.evaluated.has(note.id) &&
+        note.startTimeMs >= t0 &&
+        note.startTimeMs <= t0 + WAIT_CHORD_WINDOW_MS,
+    );
   }
 
   getExpectedNotesAt(currentSongTimeMs: number, windowMs = MATCH_WINDOW_MS): ScoreNote[] {
@@ -131,13 +179,15 @@ export class ScoringEngine {
 
   handleNoteOn(event: NoteEvent, currentSongTimeMs: number): HitFeedbackEvent | null {
     const adjustedTimeMs = currentSongTimeMs - this.latencyOffsetMs;
-    const match = this.findMatch(event, adjustedTimeMs);
+    const explorerMatch =
+      this.practiceMode === 'explorer' ? this.findWaitingMatch(event, currentSongTimeMs) : null;
+    const match = explorerMatch ?? this.findMatch(event, adjustedTimeMs);
     if (!match) {
       return null;
     }
 
     const deltaMs = adjustedTimeMs - match.startTimeMs;
-    const judgment = judgmentForDelta(Math.abs(deltaMs));
+    const judgment = explorerMatch ? 'PERFECT' : judgmentForDelta(Math.abs(deltaMs));
     if (!judgment) {
       return null;
     }
@@ -151,10 +201,17 @@ export class ScoringEngine {
     this.chargeOverdrive(match, judgment);
     const activatedNow = this.maybeAutoActivateOverdrive();
     const effectiveMultiplier = effectiveMultiplierFor(baseMultiplier, this.isOverdriveActive);
-    const pointsAwarded = BASE_POINTS[judgment] * effectiveMultiplier;
+    let pointsAwarded = BASE_POINTS[judgment] * effectiveMultiplier;
+    const expressiveBonus = this.applyExpressiveBonus(event, match);
+    if (expressiveBonus) {
+      pointsAwarded += EXPRESSIVE_BONUS_POINTS;
+    }
     this.score += pointsAwarded;
     this.bumpRockMeter(judgment);
-    this.updateMilestone(activatedNow);
+    const streakBannerFired = this.updateMilestone(activatedNow);
+    if (expressiveBonus && !streakBannerFired) {
+      this.milestoneBanner = 'TOQUE EXPRESSIVO! ✨';
+    }
 
     this.feedbackSeq += 1;
     return {
@@ -168,6 +225,7 @@ export class ScoringEngine {
       streakAfter: this.streak,
       multiplierAfter: effectiveMultiplier,
       isOverdriveHit: this.isOverdriveActive,
+      expressiveBonus: expressiveBonus || undefined,
       timestampMs: event.timestampMs,
     };
   }
@@ -184,6 +242,17 @@ export class ScoringEngine {
     this.lastAdvanceTimeMs = currentSongTimeMs;
 
     const misses: HitFeedbackEvent[] = [];
+    if (this.practiceMode === 'explorer') {
+      if (
+        this.playableNotes.length > 0 &&
+        this.evaluated.size === this.playableNotes.length &&
+        this.counts.MISS === 0
+      ) {
+        this.milestoneBanner = 'FULL COMBO!';
+      }
+      return misses;
+    }
+
     for (const note of this.playableNotes) {
       if (this.evaluated.has(note.id)) {
         continue;
@@ -259,6 +328,7 @@ export class ScoringEngine {
       rockMeter: this.rockMeter,
       milestoneBanner: this.milestoneBanner,
       measureStats: this.buildMeasureStats(),
+      expressiveHits: this.expressiveHits,
       rank: rankFor(accuracyPercent, this.counts.MISS),
     };
   }
@@ -271,6 +341,33 @@ export class ScoringEngine {
       }
       return note.measureNumber >= range.startMeasure && note.measureNumber <= range.endMeasure;
     });
+  }
+
+  private findWaitingMatch(event: NoteEvent, currentSongTimeMs: number): ScoreNote | null {
+    const waiting = this.getWaitingNotes(currentSongTimeMs);
+    const exact = waiting.find((note) => note.midiNote === event.midiNote);
+    if (exact) {
+      return exact;
+    }
+    if (event.source === 'mic') {
+      const eventPc = event.pitchClass ?? pitchClassOf(event.midiNote);
+      return waiting.find((note) => note.pitchClass === eventPc) ?? null;
+    }
+    return null;
+  }
+
+  private applyExpressiveBonus(event: NoteEvent, matchedNote: ScoreNote): boolean {
+    if (
+      (event.source !== 'usb-midi' && event.source !== 'ble-midi') ||
+      !matchedNote.dynamic
+    ) {
+      return false;
+    }
+    if (!velocityMatchesDynamic(event.velocity, matchedNote.dynamic)) {
+      return false;
+    }
+    this.expressiveHits += 1;
+    return true;
   }
 
   private findMatch(event: NoteEvent, adjustedTimeMs: number): ScoreNote | null {
@@ -339,17 +436,23 @@ export class ScoringEngine {
     this.rockMeter = Math.min(100, this.rockMeter + delta);
   }
 
-  private updateMilestone(activatedNow: boolean): void {
+  private updateMilestone(activatedNow: boolean): boolean {
+    let fired = false;
     if (this.streak === 10) {
       this.milestoneBanner = '10 NOTE STREAK!';
+      fired = true;
     } else if (this.streak === 25) {
       this.milestoneBanner = '25 STREAK — ON FIRE!';
+      fired = true;
     } else if (this.streak === 50) {
       this.milestoneBanner = '50 STREAK — LENDÁRIO!';
+      fired = true;
     }
     if (activatedNow) {
       this.milestoneBanner = 'OVERDRIVE ATIVADO!';
+      fired = true;
     }
+    return fired;
   }
 
   private buildMeasureStats(): Record<number, MeasurePerformance> {

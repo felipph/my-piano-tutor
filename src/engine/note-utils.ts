@@ -1,5 +1,6 @@
 import {
   KEYBOARD_RANGES,
+  type HandTrack,
   type KeyboardLayoutMode,
   type NoteNotationMode,
 } from '@/types/music';
@@ -79,4 +80,12 @@ export function foldMidiToKeyboardRange(
   }
 
   return { midiNote: foldedMidi, folded: foldedMidi !== original };
+}
+
+export function isLedgerLineMidi(midiNote: number, hand: HandTrack): boolean {
+  const midi = Math.round(midiNote);
+  if (hand === 'right') {
+    return midi < 62 || midi > 79;
+  }
+  return midi < 41 || midi > 59;
 }

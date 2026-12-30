@@ -27,6 +27,10 @@ yarn-error.log*
 # vercel
 .vercel
 
+# editors
+.idea
+.openidea
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts

@@ -1,8 +1,11 @@
 'use client';
 
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  BookOpen,
+  Compass,
   Flame,
+  KeyRound,
   Library,
   Mic,
   MicOff,
@@ -12,6 +15,7 @@ import {
   RotateCcw,
   Sparkles,
   Upload,
+  Usb,
   Volume2,
   VolumeX,
   X,
@@ -20,9 +24,14 @@ import {
 import {
   DifficultyLevel,
   GameScoreState,
+  MidiDeviceInfo,
   NoteNotationMode,
+  PlayerProfile,
+  PracticePlayMode,
+  ReadingAidMode,
   VisualThemeMode,
 } from '@/types/music';
+import { AVATAR_CATALOG } from './MelodyPortalModal';
 import { LoopRange } from './WaterfallHighway';
 
 export type StageViewMode = 'hybrid' | 'waterfall' | 'sheet';
@@ -30,33 +39,47 @@ export type StageViewMode = 'hybrid' | 'waterfall' | 'sheet';
 export interface GuitarHeroHudProps {
   songTitle: string;
   songSubtitle?: string;
+  totalMeasures: number;
+  activeProfile: PlayerProfile | null;
   scoreState: GameScoreState;
   isPlaying: boolean;
+  isReplaying?: boolean;
   countInBeat: number | null;
   level: DifficultyLevel;
   playbackRate: number;
   viewMode: StageViewMode;
   notationMode: NoteNotationMode;
   themeMode: VisualThemeMode;
+  practiceMode: PracticePlayMode;
+  readingAidMode: ReadingAidMode;
   isMicConnected: boolean;
   isMicConnecting: boolean;
   micLevel: number; // 0..1
   micError: string | null;
+  isMidiSupported: boolean;
+  isMidiConnected: boolean;
+  midiDevices: MidiDeviceInfo[];
+  midiError: string | null;
   isSynthMuted: boolean;
   loopRange: LoopRange | null;
   compact?: boolean;
+  onOpenPortal: () => void;
   onOpenSongDrawer: () => void;
   onTogglePlay: () => void;
   onRestart: () => void;
   onActivateOverdrive: () => void;
   onToggleMic: () => void;
+  onToggleMidi: () => void;
   onToggleSynthMute: () => void;
   onChangeLevel: (lvl: DifficultyLevel) => void;
   onChangePlaybackRate: (rate: number) => void;
   onChangeViewMode: (mode: StageViewMode) => void;
   onToggleNotation: () => void;
   onToggleTheme: () => void;
-  onUploadMusicXml: (file: File) => void;
+  onTogglePracticeMode: () => void;
+  onCycleReadingAid: () => void;
+  onUploadSongFile: (file: File) => void;
+  onApplyLoop: (range: LoopRange) => void;
   onClearLoop: () => void;
 }
 
@@ -69,38 +92,72 @@ const LEVEL_TOOLTIPS: Record<DifficultyLevel, string> = {
   4: 'Nível 4: Mestre (Original)',
 };
 
+const READING_AID_META: Record<ReadingAidMode, { label: string; title: string }> = {
+  'ledger-only': {
+    label: 'Dicas: Supl.',
+    title: 'Ajudas Graduais: mostra nomes apenas nas linhas suplementares (fora da pauta)',
+  },
+  all: {
+    label: 'Dicas: Todas',
+    title: 'Mostra o nome da nota em todas as barras',
+  },
+  off: {
+    label: 'Dicas: Off',
+    title: 'Sem nomes nas barras — desafio de leitura pura!',
+  },
+};
+
 export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
   songTitle,
+  totalMeasures,
+  activeProfile,
   scoreState,
   isPlaying,
+  isReplaying = false,
   countInBeat,
   level,
   playbackRate,
   viewMode,
   notationMode,
   themeMode,
+  practiceMode,
+  readingAidMode,
   isMicConnected,
   isMicConnecting,
   micLevel,
   micError,
+  isMidiSupported,
+  isMidiConnected,
+  midiDevices,
+  midiError,
   isSynthMuted,
   loopRange,
   compact = false,
+  onOpenPortal,
   onOpenSongDrawer,
   onTogglePlay,
   onRestart,
   onActivateOverdrive,
   onToggleMic,
+  onToggleMidi,
   onToggleSynthMute,
   onChangeLevel,
   onChangePlaybackRate,
   onChangeViewMode,
   onToggleNotation,
   onToggleTheme,
-  onUploadMusicXml,
+  onTogglePracticeMode,
+  onCycleReadingAid,
+  onUploadSongFile,
+  onApplyLoop,
   onClearLoop,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [showLoopEditor, setShowLoopEditor] = useState(false);
+  const [draftStart, setDraftStart] = useState<number>(loopRange?.startMeasure ?? 1);
+  const [draftEnd, setDraftEnd] = useState<number>(
+    loopRange?.endMeasure ?? Math.min(4, Math.max(1, totalMeasures)),
+  );
 
   const mult = scoreState.effectiveMultiplier;
   const isOverdrive = scoreState.isOverdriveActive;
@@ -109,7 +166,6 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
     ? Math.min(100, Math.max(0, (scoreState.overdriveRemainingMs / 8000) * 100))
     : Math.min(100, Math.max(0, scoreState.overdriveCharge));
 
-  // SVG circular progress ring toward next streak tier (10 notes per tier up to 4x)
   const tierProgress =
     scoreState.baseMultiplier >= 4 ? 1 : (scoreState.streak % 10) / 10;
   const ringRadius = 15;
@@ -129,41 +185,94 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      onUploadMusicXml(file);
+      onUploadSongFile(file);
     }
     e.target.value = '';
   };
 
+  const openLoopEditor = () => {
+    const maxM = Math.max(1, totalMeasures);
+    setDraftStart(loopRange ? Math.min(loopRange.startMeasure, maxM) : 1);
+    setDraftEnd(loopRange ? Math.min(loopRange.endMeasure, maxM) : Math.min(4, maxM));
+    setShowLoopEditor((v) => !v);
+  };
+
+  const submitLoopRange = () => {
+    const maxM = Math.max(1, totalMeasures);
+    const startMeasure = Math.max(1, Math.min(draftStart, maxM));
+    const endMeasure = Math.max(startMeasure, Math.min(draftEnd, maxM));
+    onApplyLoop({ startMeasure, endMeasure });
+    setShowLoopEditor(false);
+  };
+
+  const activeAvatar = activeProfile
+    ? AVATAR_CATALOG[activeProfile.avatarId] ?? AVATAR_CATALOG['ocarina-hero']
+    : null;
+
+  const midiLabel = !isMidiConnected
+    ? 'MIDI'
+    : midiDevices.length > 0
+      ? midiDevices[0].name.length > 14
+        ? `${midiDevices[0].name.slice(0, 14)}…`
+        : midiDevices[0].name
+      : 'MIDI Pronto';
+
+  const aidInfo = READING_AID_META[readingAidMode];
+
   return (
     <header
-      className={`w-full shrink-0 z-30 border-b backdrop-blur-md transition-colors duration-300 no-select ${
+      className={`relative w-full shrink-0 z-30 border-b backdrop-blur-md transition-colors duration-300 no-select ${
         isOverdrive && themeMode === 'arcade'
           ? 'bg-[#0a1024]/95 border-amber-400/50 shadow-[0_4px_24px_rgba(251,191,36,0.18)]'
           : 'bg-[#080d1c]/95 border-slate-800/90'
       }`}
     >
-      {/* Hidden MusicXML Upload Input */}
+      {/* Hidden Universal Song Import Input (.musicxml, .xml, .mxl, .mid, .midi) */}
       <input
         ref={fileInputRef}
         type="file"
-        accept=".musicxml,.xml"
+        accept=".musicxml,.xml,.mxl,.mid,.midi"
         onChange={handleFileChange}
         className="hidden"
-        aria-label="Importar arquivo MusicXML"
+        aria-label="Importar música MusicXML, MXL ou MIDI"
       />
 
-      {/* ROW 1: Transport, Song Picker, Guitar Hero Score/Multiplier/Overdrive, Mic */}
+      {/* ROW 1: Profile Portal, Song Picker, Transport, Guitar Hero Telemetry, MIDI + Mic */}
       <div
-        className={`flex items-center justify-between gap-2 px-2 sm:px-3 ${
+        className={`flex items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-3 ${
           compact ? 'py-1' : 'py-1.5'
         }`}
       >
-        {/* Left: Song Picker + Play/Pause/Restart + Audio */}
+        {/* Left: Profile Portal Pill + Song Picker + Play/Pause/Restart + Audio */}
         <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
+            onClick={onOpenPortal}
+            className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border font-display text-xs font-semibold transition cursor-pointer shrink-0 ${
+              activeProfile
+                ? 'bg-emerald-500/15 border-emerald-400/45 text-emerald-100 hover:bg-emerald-500/25'
+                : 'bg-slate-800/85 border-slate-700/80 text-slate-200 hover:bg-slate-700/85'
+            }`}
+            title={
+              activeProfile
+                ? `Perfil ativo: ${activeProfile.name} (clique para abrir Portal de 6 Notas)`
+                : 'Abrir Portal da Melodia Secreta de 6 Notas'
+            }
+          >
+            {activeAvatar ? (
+              <span className="text-xs leading-none">{activeAvatar.emoji}</span>
+            ) : (
+              <KeyRound className="w-3.5 h-3.5 text-amber-300" />
+            )}
+            <span className="hidden lg:inline max-w-[96px] truncate">
+              {activeProfile ? activeProfile.name : 'Portal'}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={onOpenSongDrawer}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800/85 hover:bg-slate-700/85 border border-slate-700/80 text-slate-100 transition cursor-pointer max-w-[140px] sm:max-w-[205px]"
+            className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-800/85 hover:bg-slate-700/85 border border-slate-700/80 text-slate-100 transition cursor-pointer max-w-[125px] sm:max-w-[185px]"
             title="Trocar Música"
           >
             <Library className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
@@ -175,15 +284,21 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
           <button
             type="button"
             onClick={onTogglePlay}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-display text-xs font-bold transition cursor-pointer shadow-md ${
+            className={`flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-lg font-display text-xs font-bold transition cursor-pointer shadow-md ${
               isPlaying
                 ? 'bg-amber-400/90 hover:bg-amber-300 text-slate-950'
                 : 'bg-gradient-to-r from-emerald-400 to-cyan-400 hover:from-emerald-300 hover:to-cyan-300 text-slate-950'
             }`}
             title={isPlaying ? 'Pausar (Espaço)' : 'Tocar (Espaço)'}
           >
-            {isPlaying ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
-            <span className="hidden md:inline">{isPlaying ? 'Pausar' : 'Tocar'}</span>
+            {isPlaying ? (
+              <Pause className="w-3.5 h-3.5 fill-current" />
+            ) : (
+              <Play className="w-3.5 h-3.5 fill-current" />
+            )}
+            <span className="hidden md:inline">
+              {isReplaying ? 'Replay' : isPlaying ? 'Pausar' : 'Tocar'}
+            </span>
           </button>
 
           <button
@@ -210,9 +325,8 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
             {isSynthMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
           </button>
 
-          {/* Count-In Indicator Pill */}
           {countInBeat !== null && (
-            <div className="hidden sm:flex items-center gap-1 px-2 py-1 rounded-full bg-cyan-500/20 border border-cyan-400/50">
+            <div className="hidden xl:flex items-center gap-1 px-2 py-1 rounded-full bg-cyan-500/20 border border-cyan-400/50">
               {[1, 2, 3, 4].map((b) => (
                 <span
                   key={b}
@@ -229,7 +343,6 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
 
         {/* Center: Guitar Hero Multiplier Ring + Streak + Score + Overdrive Bar */}
         <div className="flex items-center gap-2 sm:gap-3">
-          {/* Multiplier Ring */}
           <div
             className={`relative w-9 h-9 sm:w-10 sm:h-10 rounded-full border flex items-center justify-center shrink-0 transition-all ${
               multColor.ringBg
@@ -265,8 +378,7 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
             </span>
           </div>
 
-          {/* Streak & Score Readout */}
-          <div className="flex items-center gap-2.5 sm:gap-3.5">
+          <div className="flex items-center gap-2 sm:gap-3">
             <div className="flex flex-col leading-tight">
               <span className="text-[9px] uppercase tracking-wider text-slate-400 font-display">
                 Combo
@@ -289,7 +401,7 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
             </div>
           </div>
 
-          {/* Star Power / Overdrive Bar + Trigger Button */}
+          {/* Overdrive Star Power Bar / Button */}
           <div className="flex items-center gap-1.5">
             {canActivateOverdrive ? (
               <button
@@ -303,7 +415,7 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
               </button>
             ) : (
               <div
-                className="hidden sm:flex flex-col gap-0.5 w-20 md:w-24"
+                className="hidden md:flex flex-col gap-0.5 w-20 lg:w-24"
                 title={`Energia Star Power: ${Math.round(scoreState.overdriveCharge)}%`}
               >
                 <div className="flex items-center justify-between text-[9px] font-display uppercase tracking-wider">
@@ -333,14 +445,48 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
           </div>
         </div>
 
-        {/* Right: Mic Toggle + Live Audio Pulse Meter */}
+        {/* Right: USB/BLE MIDI Pill + Mic Live Toggle & Level Meter */}
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={onToggleMidi}
+            title={
+              !isMidiSupported
+                ? 'Web MIDI não disponível neste navegador (use Chrome no Android/Desktop com cabo USB-OTG)'
+                : isMidiConnected
+                  ? `USB/BLE MIDI conectado (${midiDevices.map((d) => d.name).join(', ') || 'aguardando teclado'}) — clique para desconectar`
+                  : 'Conectar teclado USB-MIDI / Bluetooth MIDI (Revas KB-330)'
+            }
+            className={`flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg border font-display text-xs font-semibold transition cursor-pointer ${
+              isMidiConnected
+                ? 'bg-cyan-500/20 border-cyan-400/65 text-cyan-100 shadow-[0_0_12px_rgba(34,211,238,0.28)]'
+                : isMidiSupported
+                  ? 'bg-slate-800/85 hover:bg-slate-700/85 border-slate-700/80 text-slate-200'
+                  : 'bg-slate-900/70 border-slate-800 text-slate-500'
+            }`}
+          >
+            <Usb
+              className={`w-3.5 h-3.5 shrink-0 ${
+                isMidiConnected ? 'text-cyan-300' : 'text-slate-400'
+              }`}
+            />
+            <span className="hidden sm:inline max-w-[115px] truncate">{midiLabel}</span>
+            {isMidiConnected && midiDevices.length > 0 && (
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" />
+            )}
+          </button>
+
           <button
             type="button"
             onClick={onToggleMic}
             disabled={isMicConnecting}
-            title={micError || (isMicConnected ? 'Desativar microfone' : 'Ativar microfone para ouvir o Revas KB-330')}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-display text-xs font-semibold transition cursor-pointer ${
+            title={
+              micError ||
+              (isMicConnected
+                ? 'Desativar microfone'
+                : 'Ativar microfone para ouvir o Revas KB-330')
+            }
+            className={`flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border font-display text-xs font-semibold transition cursor-pointer ${
               isMicConnected
                 ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200 shadow-[0_0_12px_rgba(16,185,129,0.28)]'
                 : 'bg-slate-800/85 hover:bg-slate-700/85 border-slate-700/80 text-slate-200'
@@ -352,9 +498,8 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
               <MicOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             )}
             <span className="hidden sm:inline">
-              {isMicConnecting ? 'Conectando...' : isMicConnected ? 'Mic Ativo' : 'Ativar Mic'}
+              {isMicConnecting ? 'Ligando...' : isMicConnected ? 'Mic' : 'Mic'}
             </span>
-            {/* Live 4-bar audio level meter */}
             {isMicConnected && (
               <span className="flex items-end gap-[2px] h-3 ml-0.5" aria-hidden="true">
                 {[0.15, 0.35, 0.6, 0.85].map((thresh, idx) => {
@@ -375,16 +520,16 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
         </div>
       </div>
 
-      {/* ROW 2: Level, Speed, View Mode, Notation, Arcade/Zen, Upload XML, Active Loop */}
+      {/* ROW 2: Level, Speed, Practice Mode, View, Reading Aids, Loop A-B, Notation, Arcade/Zen, Upload */}
       <div
         className={`flex items-center justify-between gap-2 px-2 sm:px-3 border-t border-slate-800/70 bg-[#060a16]/75 overflow-x-auto studio-scroll ${
           compact ? 'py-1' : 'py-1.5'
         }`}
       >
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {/* Difficulty Level 1 | 2 | 3 | 4 */}
-          <div className="flex items-center gap-1 bg-slate-900/90 border border-slate-800 rounded-lg p-0.5">
-            <span className="text-[10px] font-display text-slate-400 px-1.5 hidden md:inline">
+          <div className="flex items-center gap-0.5 bg-slate-900/90 border border-slate-800 rounded-lg p-0.5">
+            <span className="text-[10px] font-display text-slate-400 px-1.5 hidden xl:inline">
               Nível
             </span>
             {([1, 2, 3, 4] as DifficultyLevel[]).map((lvl) => (
@@ -403,6 +548,34 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
               </button>
             ))}
           </div>
+
+          {/* Practice Mode: Fluxo 🔥 ⇄ Explorador 🧭 (Phase 3 Wait Mode) */}
+          <button
+            type="button"
+            onClick={onTogglePracticeMode}
+            title={
+              practiceMode === 'performance'
+                ? 'Modo Fluxo: música contínua estilo Guitar Hero (clique para Modo Explorador)'
+                : 'Modo Explorador (Wait Mode): pausa suavemente até você encontrar cada tecla!'
+            }
+            className={`flex items-center gap-1 px-2 py-0.5 rounded-lg border font-display text-[11px] font-semibold transition cursor-pointer ${
+              practiceMode === 'explorer'
+                ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-100 shadow-[0_0_10px_rgba(34,211,238,0.2)]'
+                : 'bg-slate-900/90 border-slate-700/80 text-slate-200 hover:bg-slate-800'
+            }`}
+          >
+            {practiceMode === 'explorer' ? (
+              <>
+                <Compass className="w-3 h-3 text-cyan-300" />
+                <span>Explorador</span>
+              </>
+            ) : (
+              <>
+                <Flame className="w-3 h-3 text-amber-400" />
+                <span>Fluxo</span>
+              </>
+            )}
+          </button>
 
           {/* Speed Selector */}
           <div className="flex items-center gap-0.5 bg-slate-900/90 border border-slate-800 rounded-lg p-0.5">
@@ -447,25 +620,56 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
           </div>
         </div>
 
-        {/* Right Controls: Active Loop Badge, Notation, Arcade/Zen, Upload XML */}
+        {/* Right Controls: Interactive Loop A-B, Gradual Reading Aids, Notation, Arcade/Zen, Upload */}
         <div className="flex items-center gap-1.5 shrink-0">
-          {loopRange && (
-            <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/60 text-cyan-100 text-[11px] font-display font-semibold">
+          {/* Interactive A–B Loop Trigger / Active Pill */}
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={openLoopEditor}
+              title="Definir Loop A–B de compassos"
+              className={`flex items-center gap-1 px-2 py-0.5 rounded-lg border font-display text-[11px] font-semibold transition cursor-pointer ${
+                loopRange
+                  ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-100'
+                  : 'bg-slate-900/90 hover:bg-slate-800 border-slate-700/80 text-slate-300'
+              }`}
+            >
               <Repeat className="w-3 h-3 text-cyan-300" />
               <span>
-                Compassos {loopRange.startMeasure}–{loopRange.endMeasure}
+                {loopRange
+                  ? `M${loopRange.startMeasure}–M${loopRange.endMeasure}`
+                  : 'Loop A–B'}
               </span>
+            </button>
+            {loopRange && (
               <button
                 type="button"
                 onClick={onClearLoop}
-                className="ml-0.5 p-0.5 rounded-full hover:bg-cyan-400/25 cursor-pointer"
+                className="p-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-100 cursor-pointer"
                 title="Sair do Loop"
                 aria-label="Sair do Loop"
               >
                 <X className="w-3 h-3" />
               </button>
-            </div>
-          )}
+            )}
+          </div>
+
+          {/* Gradual Reading Aids (Suplementares | Todas | Off) */}
+          <button
+            type="button"
+            onClick={onCycleReadingAid}
+            title={aidInfo.title}
+            className={`flex items-center gap-1 px-2 py-0.5 rounded-lg border font-display text-[11px] font-semibold transition cursor-pointer ${
+              readingAidMode === 'ledger-only'
+                ? 'bg-violet-500/18 border-violet-400/50 text-violet-200'
+                : readingAidMode === 'off'
+                  ? 'bg-slate-900/90 border-slate-700/80 text-slate-400'
+                  : 'bg-slate-900/90 border-slate-700/80 text-slate-200 hover:bg-slate-800'
+            }`}
+          >
+            <BookOpen className="w-3 h-3 text-violet-300" />
+            <span>{aidInfo.label}</span>
+          </button>
 
           {/* Notation C-D-E ⇄ Dó-Ré-Mi */}
           <button
@@ -501,25 +705,102 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
             )}
           </button>
 
-          {/* Local MusicXML Upload */}
+          {/* Universal Local File Import (.musicxml, .xml, .mxl, .mid, .midi) */}
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
             className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-slate-200 font-display text-[11px] font-semibold transition cursor-pointer"
-            title="Importar partitura local (.musicxml ou .xml)"
+            title="Importar música (.musicxml, .xml, .mxl ou .mid)"
           >
             <Upload className="w-3 h-3 text-cyan-400" />
-            <span className="hidden lg:inline">Importar XML</span>
+            <span className="hidden lg:inline">Importar</span>
           </button>
         </div>
       </div>
 
-      {/* Non-blocking Mic Error Banner if permission was declined */}
-      {micError && (
-        <div className="px-3 py-1 bg-amber-500/15 border-t border-amber-400/30 text-amber-200 text-[11px] flex items-center justify-between">
-          <span>{micError}</span>
+      {/* Inline Interactive A–B Loop Editor Strip (Phase 3) */}
+      {showLoopEditor && (
+        <div className="px-3 py-1.5 bg-[#0a1328] border-t border-cyan-500/35 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-display font-bold text-cyan-200 flex items-center gap-1">
+              <Repeat className="w-3.5 h-3.5" />
+              Loop de Treino (A–B):
+            </span>
+            <label className="flex items-center gap-1.5 text-slate-300">
+              <span>De M</span>
+              <input
+                type="number"
+                min={1}
+                max={Math.max(1, totalMeasures)}
+                value={draftStart}
+                onChange={(e) => {
+                  const val = Math.max(1, Math.min(Number(e.target.value) || 1, Math.max(1, totalMeasures)));
+                  setDraftStart(val);
+                  if (val > draftEnd) setDraftEnd(val);
+                }}
+                className="w-14 px-2 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono-num text-white text-center"
+              />
+            </label>
+            <label className="flex items-center gap-1.5 text-slate-300">
+              <span>até M</span>
+              <input
+                type="number"
+                min={draftStart}
+                max={Math.max(1, totalMeasures)}
+                value={draftEnd}
+                onChange={(e) => {
+                  const val = Math.max(
+                    draftStart,
+                    Math.min(Number(e.target.value) || draftStart, Math.max(1, totalMeasures)),
+                  );
+                  setDraftEnd(val);
+                }}
+                className="w-14 px-2 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono-num text-white text-center"
+              />
+            </label>
+            <span className="text-[11px] text-slate-400">
+              (total: {Math.max(1, totalMeasures)} compassos)
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={submitLoopRange}
+              className="px-3 py-1 rounded-lg bg-gradient-to-r from-cyan-400 to-emerald-400 text-slate-950 font-display font-bold text-[11px] cursor-pointer"
+            >
+              Ativar Loop
+            </button>
+            {loopRange && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClearLoop();
+                  setShowLoopEditor(false);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-display text-[11px] cursor-pointer"
+              >
+                Desativar
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowLoopEditor(false)}
+              className="p-1 rounded-lg text-slate-400 hover:text-white cursor-pointer"
+              aria-label="Fechar seletor de loop"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Non-blocking Mic or MIDI Error Notice */}
+      {(micError || midiError) && (
+        <div className="px-3 py-1 bg-amber-500/15 border-t border-amber-400/30 text-amber-200 text-[11px] flex items-center justify-between gap-2">
+          <span>{midiError || micError}</span>
           <span className="text-amber-300/80 hidden sm:inline">
-            Você também pode tocar clicando direto nas teclas ou usando o teclado do PC!
+            Você também pode tocar direto nas teclas ou usando o teclado do PC!
           </span>
         </div>
       )}

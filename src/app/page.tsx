@@ -3,36 +3,61 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SEED_SONGS } from '@/data/seed-songs';
 import {
+  importSongFileToMusicXml,
   MicInputAdapter,
   NoteEventBus,
   parseMusicXmlToSong,
   PianoSynth,
   ScoringEngine,
   VirtualKeyboardAdapter,
+  WebMidiAdapter,
 } from '@/engine';
 import { useWakeLock } from '@/hooks/useWakeLock';
 import {
+  DEFAULT_SENSORY_PREFERENCES,
+  deleteCustomSong,
+  getActiveProfileId,
+  getBestConcertReplay,
+  listCustomSongs,
+  listPersonalBests,
+  listProfiles,
+  PersonalBestEntry,
+  recordPersonalBest,
+  saveConcertReplay,
+  saveCustomSong,
+  setActiveProfileId,
+  updateProfilePreferences,
+} from '@/storage/profile-store';
+import {
+  ConcertReplayRecord,
   DifficultyLevel,
   GameScoreState,
   HandTrack,
   HitFeedbackEvent,
   HitJudgment,
   KeyboardLayoutMode,
+  MidiDeviceInfo,
   NoteEvent,
   NoteNotationMode,
+  PlayerProfile,
+  PracticePlayMode,
+  ReadingAidMode,
+  RecordedNoteFrame,
   SeedSongMeta,
+  SensoryPreferences,
   SongDocument,
+  StoredCustomSong,
   VisualThemeMode,
 } from '@/types/music';
 import { GuitarHeroHud, StageViewMode } from '@/components/GuitarHeroHud';
 import { Keyboard61 } from '@/components/Keyboard61';
-import { ResultsModal } from '@/components/ResultsModal';
+import { MelodyPortalModal } from '@/components/MelodyPortalModal';
+import { ResultsModal, SavedPersonalBest } from '@/components/ResultsModal';
 import { SheetMusicView } from '@/components/SheetMusicView';
-import {
-  CustomUploadedSong,
-  SongSelectorDrawer,
-} from '@/components/SongSelectorDrawer';
+import { SongSelectorDrawer } from '@/components/SongSelectorDrawer';
 import { LoopRange, WaterfallHighway } from '@/components/WaterfallHighway';
+
+const FREE_PROFILE_ID = 'free-mode';
 
 const INITIAL_SCORE_STATE: GameScoreState = {
   score: 0,
@@ -50,6 +75,7 @@ const INITIAL_SCORE_STATE: GameScoreState = {
   rockMeter: 60,
   milestoneBanner: null,
   measureStats: {},
+  expressiveHits: 0,
   rank: 'C',
 };
 
@@ -59,44 +85,79 @@ interface ActiveXmlSource {
   xmlText: string;
 }
 
+const READING_AID_ORDER: ReadingAidMode[] = ['ledger-only', 'all', 'off'];
+
 export default function PianoTutorStagePage() {
+  // Phase 2 Profile & Portal state
+  const [profiles, setProfiles] = useState<PlayerProfile[]>([]);
+  const [activeProfile, setActiveProfile] = useState<PlayerProfile | null>(null);
+  const [isPortalOpen, setIsPortalOpen] = useState(false);
+
   // User preferences & mode state
   const [level, setLevel] = useState<DifficultyLevel>(1);
   const [playbackRate, setPlaybackRate] = useState<number>(1.0);
   const [viewMode, setViewMode] = useState<StageViewMode>('hybrid');
-  const [notationMode, setNotationMode] = useState<NoteNotationMode>('cde');
-  const [themeMode, setThemeMode] = useState<VisualThemeMode>('arcade');
-  const [keyboardLayout, setKeyboardLayout] = useState<KeyboardLayoutMode>('61-key');
+  const [notationMode, setNotationMode] = useState<NoteNotationMode>(
+    DEFAULT_SENSORY_PREFERENCES.notationMode,
+  );
+  const [themeMode, setThemeMode] = useState<VisualThemeMode>(
+    DEFAULT_SENSORY_PREFERENCES.themeMode,
+  );
+  const [keyboardLayout, setKeyboardLayout] = useState<KeyboardLayoutMode>(
+    DEFAULT_SENSORY_PREFERENCES.keyboardLayout,
+  );
+  const [readingAidMode, setReadingAidMode] = useState<ReadingAidMode>(
+    DEFAULT_SENSORY_PREFERENCES.readingAidMode,
+  );
+  const [practiceMode, setPracticeMode] = useState<PracticePlayMode>(
+    DEFAULT_SENSORY_PREFERENCES.practiceMode,
+  );
+  const [isSynthMuted, setIsSynthMuted] = useState<boolean>(
+    DEFAULT_SENSORY_PREFERENCES.synthMuted,
+  );
 
-  // Song & Library state
+  // Song, Library, Personal Bests & Replay state
   const [activeSource, setActiveSource] = useState<ActiveXmlSource | null>(null);
-  const [customSongs, setCustomSongs] = useState<CustomUploadedSong[]>([]);
+  const [customSongs, setCustomSongs] = useState<StoredCustomSong[]>([]);
+  const [personalBests, setPersonalBests] = useState<Record<string, PersonalBestEntry>>({});
+  const [latestResultBest, setLatestResultBest] = useState<SavedPersonalBest | null>(null);
+  const [latestIsNewBest, setLatestIsNewBest] = useState(false);
+  const [availableReplay, setAvailableReplay] = useState<ConcertReplayRecord | null>(null);
+  const [isReplaying, setIsReplaying] = useState(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Playback & Loop state
+  // Playback, Explorer Wait & Loop state
   const [isPlaying, setIsPlaying] = useState(false);
   const [countInBeat, setCountInBeat] = useState<number | null>(null);
   const [loopRange, setLoopRange] = useState<LoopRange | null>(null);
   const [showResults, setShowResults] = useState(false);
+  const [waitingMidis, setWaitingMidis] = useState<Set<number>>(() => new Set());
 
-  // Audio / Mic / Score UI state
+  // Audio / Mic / MIDI / Score UI state
   const [scoreState, setScoreState] = useState<GameScoreState>(INITIAL_SCORE_STATE);
   const [visibleBanner, setVisibleBanner] = useState<string | null>(null);
   const [isMicConnected, setIsMicConnected] = useState(false);
   const [isMicConnecting, setIsMicConnecting] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [micError, setMicError] = useState<string | null>(null);
-  const [isSynthMuted, setIsSynthMuted] = useState(false);
 
-  // Visual keyboard reactive highlights (throttled/event-driven, separate from 60fps canvas refs)
+  const [isMidiSupported, setIsMidiSupported] = useState(false);
+  const [isMidiConnected, setIsMidiConnected] = useState(false);
+  const [midiDevices, setMidiDevices] = useState<MidiDeviceInfo[]>([]);
+  const [midiError, setMidiError] = useState<string | null>(null);
+
+  // Visual keyboard reactive highlights
   const [activeMidis, setActiveMidis] = useState<Set<number>>(() => new Set());
   const [upcomingTargets, setUpcomingTargets] = useState<Map<number, HandTrack>>(() => new Map());
   const [recentHitMidis, setRecentHitMidis] = useState<Map<number, HandTrack>>(() => new Map());
   const [isCompactLandscape, setIsCompactLandscape] = useState(false);
+  const [eventBusInstance, setEventBusInstance] = useState<NoteEventBus | null>(null);
 
-  // Keep screen awake on Android tablets/phones while playing or listening with mic
-  useWakeLock(isPlaying || isMicConnected);
+  const effectiveProfileId = activeProfile?.id ?? FREE_PROFILE_ID;
+
+  // Keep screen awake on Android tablets/phones while playing or listening
+  useWakeLock(isPlaying || isMicConnected || isMidiConnected);
 
   // Parse SongDocument whenever XML source, level, or keyboard layout changes
   const song: SongDocument | null = useMemo(() => {
@@ -117,6 +178,7 @@ export default function PianoTutorStagePage() {
   // Persistent engine instances
   const eventBusRef = useRef<NoteEventBus | null>(null);
   const micAdapterRef = useRef<MicInputAdapter | null>(null);
+  const midiAdapterRef = useRef<WebMidiAdapter | null>(null);
   const virtualAdapterRef = useRef<VirtualKeyboardAdapter | null>(null);
   const synthRef = useRef<PianoSynth | null>(null);
   const scoringEngineRef = useRef<ScoringEngine | null>(null);
@@ -132,15 +194,126 @@ export default function PianoTutorStagePage() {
   const bannerTimerRef = useRef<number | null>(null);
   const hitFlashTimersRef = useRef<Map<number, number>>(new Map());
 
-  // Latest reactive values for callbacks
+  // Concert Recording & Replay refs (Phase 4)
+  const recordedFramesRef = useRef<RecordedNoteFrame[]>([]);
+  const activeRecordingStartsRef = useRef<Map<number, { songTimeMs: number; velocity: number }>>(
+    new Map(),
+  );
+  const replayRecordRef = useRef<ConcertReplayRecord | null>(null);
+  const replayFiredIndicesRef = useRef<Set<number>>(new Set());
+  const replayKeyReleaseTimersRef = useRef<number[]>([]);
+
+  // Latest reactive values for rAF & bus callbacks
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
+  const isReplayingRef = useRef(isReplaying);
+  isReplayingRef.current = isReplaying;
+  const isPortalOpenRef = useRef(isPortalOpen);
+  isPortalOpenRef.current = isPortalOpen;
   const playbackRateRef = useRef(playbackRate);
   playbackRateRef.current = playbackRate;
+  const practiceModeRef = useRef(practiceMode);
+  practiceModeRef.current = practiceMode;
   const songRef = useRef(song);
   songRef.current = song;
   const loopRangeRef = useRef(loopRange);
   loopRangeRef.current = loopRange;
+  const levelRef = useRef(level);
+  levelRef.current = level;
+  const effectiveProfileIdRef = useRef(effectiveProfileId);
+  effectiveProfileIdRef.current = effectiveProfileId;
+
+  // Apply SensoryPreferences cleanly from an active profile
+  const applyPreferences = useCallback((prefs: SensoryPreferences) => {
+    setNotationMode(prefs.notationMode);
+    setThemeMode(prefs.themeMode);
+    setKeyboardLayout(prefs.keyboardLayout);
+    setReadingAidMode(prefs.readingAidMode);
+    setPracticeMode(prefs.practiceMode);
+    setIsSynthMuted(prefs.synthMuted);
+    synthRef.current?.setMuted(prefs.synthMuted);
+    scoringEngineRef.current?.setPracticeMode(prefs.practiceMode);
+  }, []);
+
+  // Persist preference changes whenever a profile is active
+  const persistPreferencePatch = useCallback(
+    (patch: Partial<SensoryPreferences>) => {
+      if (!activeProfile) return;
+      void updateProfilePreferences(activeProfile.id, patch).then((updated) => {
+        if (!updated) return;
+        setActiveProfile(updated);
+        setProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      });
+    },
+    [activeProfile],
+  );
+
+  // Load saved profile data (custom songs + personal bests) whenever profile changes
+  const refreshProfileData = useCallback(async (profileId: string) => {
+    try {
+      const [songs, bests] = await Promise.all([
+        listCustomSongs(profileId),
+        listPersonalBests(profileId),
+      ]);
+      setCustomSongs(songs.sort((a, b) => b.addedAt - a.addedAt));
+      setPersonalBests(bests);
+    } catch (err) {
+      console.error('Failed to load profile data:', err);
+    }
+  }, []);
+
+  // Bootstrap profiles on mount (Phase 2)
+  useEffect(() => {
+    let cancelled = false;
+    const bootstrap = async () => {
+      try {
+        const storedProfiles = await listProfiles();
+        if (cancelled) return;
+        setProfiles(storedProfiles);
+
+        const activeId = getActiveProfileId();
+        const matched = activeId ? storedProfiles.find((p) => p.id === activeId) : null;
+        if (matched) {
+          setActiveProfile(matched);
+          applyPreferences(matched.preferences);
+          await refreshProfileData(matched.id);
+        } else {
+          await refreshProfileData(FREE_PROFILE_ID);
+          // Show the 6-note Melody Portal on return visits when profiles exist & none unlocked yet
+          if (storedProfiles.length > 0 && !cancelled) {
+            setIsPortalOpen(true);
+          }
+        }
+      } catch (err) {
+        console.error('Profile bootstrap error:', err);
+      }
+    };
+    void bootstrap();
+    return () => {
+      cancelled = true;
+    };
+  }, [applyPreferences, refreshProfileData]);
+
+  // Load saved Concert Replay availability whenever song, level, or profile changes
+  useEffect(() => {
+    if (!song) {
+      setAvailableReplay(null);
+      return;
+    }
+    let cancelled = false;
+    void getBestConcertReplay(effectiveProfileId, song.id, level)
+      .then((rec) => {
+        if (!cancelled) {
+          setAvailableReplay(rec);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setAvailableReplay(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [song, level, effectiveProfileId]);
 
   // Compute loop boundaries in ms
   const getPlayWindowBounds = useCallback(
@@ -171,7 +344,7 @@ export default function PianoTutorStagePage() {
     [],
   );
 
-  // Helper to update milestone banner with auto-dismiss after 2.6s
+  // Sync score state + auto-dismiss milestone banner after 2.6s
   const syncScoreState = useCallback((next: GameScoreState) => {
     scoreStateRef.current = next;
     setScoreState(next);
@@ -190,6 +363,25 @@ export default function PianoTutorStagePage() {
     }
   }, []);
 
+  const flashRecentHit = useCallback((midiNote: number, hand: HandTrack) => {
+    setRecentHitMidis((prev) => {
+      const next = new Map(prev);
+      next.set(midiNote, hand);
+      return next;
+    });
+    const prevTimer = hitFlashTimersRef.current.get(midiNote);
+    if (prevTimer) window.clearTimeout(prevTimer);
+    const timer = window.setTimeout(() => {
+      setRecentHitMidis((prev) => {
+        if (!prev.has(midiNote)) return prev;
+        const next = new Map(prev);
+        next.delete(midiNote);
+        return next;
+      });
+    }, 220);
+    hitFlashTimersRef.current.set(midiNote, timer);
+  }, []);
+
   // Detect compact Android landscape height
   useEffect(() => {
     const checkViewport = () => {
@@ -204,6 +396,7 @@ export default function PianoTutorStagePage() {
   const loadSeedSong = useCallback(async (meta: SeedSongMeta) => {
     setLoadError(null);
     setIsPlaying(false);
+    setIsReplaying(false);
     setShowResults(false);
     setLoopRange(null);
     setCountInBeat(null);
@@ -228,59 +421,74 @@ export default function PianoTutorStagePage() {
     }
   }, [loadSeedSong]);
 
-  // Initialize NoteEventBus, VirtualKeyboardAdapter, MicInputAdapter, PianoSynth once
+  // Initialize NoteEventBus, VirtualKeyboardAdapter, MicInputAdapter, WebMidiAdapter, PianoSynth once
   useEffect(() => {
     const bus = new NoteEventBus();
     const mic = new MicInputAdapter();
+    const midi = new WebMidiAdapter();
     const virtual = new VirtualKeyboardAdapter();
     const synth = new PianoSynth();
     const hitFlashTimers = hitFlashTimersRef.current;
 
     eventBusRef.current = bus;
     micAdapterRef.current = mic;
+    midiAdapterRef.current = midi;
     virtualAdapterRef.current = virtual;
     synthRef.current = synth;
+    setEventBusInstance(bus);
+    setIsMidiSupported(WebMidiAdapter.isSupported());
 
     const unregMic = bus.registerAdapter(mic);
+    const unregMidi = bus.registerAdapter(midi);
     const unregVirtual = bus.registerAdapter(virtual);
+    const unsubDevices = midi.onDevicesChange((devices) => {
+      setMidiDevices(devices);
+    });
     void virtual.connect();
 
     const unsubOn = bus.onNoteOn((event: NoteEvent) => {
       activeMidisRef.current.add(event.midiNote);
       setActiveMidis(new Set(activeMidisRef.current));
 
-      // Play immediate synth audio for touch / PC keyboard input (never double-play mic input!)
+      // Play immediate synth audio for touch / PC keyboard (never double-play real piano Mic/MIDI!)
       if (event.source === 'virtual') {
         void synth.resume();
         synth.noteOn(event.midiNote, event.velocity);
       }
 
-      // Score the note if song is actively playing
+      // Skip gameplay scoring while the Secret Melody Portal modal is open or during Concert Replay
+      if (isPortalOpenRef.current || isReplayingRef.current) {
+        return;
+      }
+
       const engine = scoringEngineRef.current;
       if (engine && isPlayingRef.current) {
-        const feedback = engine.handleNoteOn(event, currentTimeMsRef.current);
+        // Dynamically tune latency compensation to the active input source (3ms MIDI vs 45ms Mic vs 0ms Virtual)
+        if (event.source === 'usb-midi' || event.source === 'ble-midi') {
+          engine.setLatencyOffsetMs(3);
+        } else if (event.source === 'mic') {
+          engine.setLatencyOffsetMs(mic.latencyOffsetMs);
+        } else {
+          engine.setLatencyOffsetMs(0);
+        }
+
+        // Record player note onset for Phase 4 Concert Replay!
+        const songTime = currentTimeMsRef.current;
+        if (songTime >= -250) {
+          activeRecordingStartsRef.current.set(event.midiNote, {
+            songTimeMs: Math.max(0, songTime),
+            velocity: event.velocity,
+          });
+        }
+
+        const feedback = engine.handleNoteOn(event, songTime);
         if (feedback) {
           evaluatedJudgmentsRef.current.set(feedback.noteId, feedback.judgment);
           feedbackQueueRef.current.push(feedback);
           syncScoreState(engine.getState());
 
           if (feedback.judgment !== 'MISS') {
-            setRecentHitMidis((prev) => {
-              const next = new Map(prev);
-              next.set(feedback.midiNote, feedback.hand);
-              return next;
-            });
-            const prevTimer = hitFlashTimersRef.current.get(feedback.midiNote);
-            if (prevTimer) window.clearTimeout(prevTimer);
-            const timer = window.setTimeout(() => {
-              setRecentHitMidis((prev) => {
-                if (!prev.has(feedback.midiNote)) return prev;
-                const next = new Map(prev);
-                next.delete(feedback.midiNote);
-                return next;
-              });
-            }, 220);
-            hitFlashTimersRef.current.set(feedback.midiNote, timer);
+            flashRecentHit(feedback.midiNote, feedback.hand);
           }
         }
       }
@@ -292,61 +500,111 @@ export default function PianoTutorStagePage() {
       if (event.source === 'virtual') {
         synth.noteOff(event.midiNote);
       }
+
+      // Finalize recorded frame duration for Concert Replay
+      const started = activeRecordingStartsRef.current.get(event.midiNote);
+      if (started && isPlayingRef.current && !isReplayingRef.current) {
+        activeRecordingStartsRef.current.delete(event.midiNote);
+        const dur = Math.max(90, Math.min(4000, currentTimeMsRef.current - started.songTimeMs));
+        recordedFramesRef.current.push({
+          midiNote: event.midiNote,
+          velocity: started.velocity,
+          songTimeMs: started.songTimeMs,
+          durationMs: dur,
+        });
+      }
     });
 
     return () => {
       unsubOn();
       unsubOff();
+      unsubDevices();
       unregMic();
+      unregMidi();
       unregVirtual();
       void virtual.disconnect();
       void mic.disconnect();
+      void midi.disconnect();
       synth.dispose();
       if (bannerTimerRef.current !== null) {
         window.clearTimeout(bannerTimerRef.current);
       }
       hitFlashTimers.forEach((t) => window.clearTimeout(t));
       hitFlashTimers.clear();
+      replayKeyReleaseTimersRef.current.forEach((t) => window.clearTimeout(t));
+      replayKeyReleaseTimersRef.current = [];
     };
-  }, [syncScoreState]);
+  }, [syncScoreState, flashRecentHit]);
 
-  // Reset ScoringEngine & clock whenever song or loopRange changes
+  const clearReplayTimers = useCallback(() => {
+    replayKeyReleaseTimersRef.current.forEach((t) => window.clearTimeout(t));
+    replayKeyReleaseTimersRef.current = [];
+  }, []);
+
+  // Reset ScoringEngine & clock cleanly
   const resetRunToStart = useCallback(
-    (autoPlay: boolean, overrideLoop?: LoopRange | null) => {
+    (
+      autoPlay: boolean,
+      overrideLoop?: LoopRange | null,
+      replayOverride?: ConcertReplayRecord | null,
+    ) => {
       const currentSong = songRef.current;
-      const effectiveLoop = overrideLoop !== undefined ? overrideLoop : loopRangeRef.current;
+      const isReplayRun = Boolean(replayOverride);
+      const effectiveLoop = isReplayRun
+        ? null
+        : overrideLoop !== undefined
+          ? overrideLoop
+          : loopRangeRef.current;
       if (!currentSong) return;
 
+      clearReplayTimers();
       const { startMs, countInMs } = getPlayWindowBounds(currentSong, effectiveLoop);
       currentTimeMsRef.current = autoPlay ? startMs - countInMs : startMs;
       evaluatedJudgmentsRef.current.clear();
       feedbackQueueRef.current.length = 0;
       playedBackingIdsRef.current.clear();
+      recordedFramesRef.current = [];
+      activeRecordingStartsRef.current.clear();
+      replayFiredIndicesRef.current.clear();
+      replayRecordRef.current = replayOverride ?? null;
+
+      setIsReplaying(isReplayRun);
+      setWaitingMidis(new Set());
       setVisibleBanner(null);
       lastBannerValueRef.current = null;
       setShowResults(false);
       setCountInBeat(autoPlay ? 1 : null);
 
-      const latency = micAdapterRef.current?.isConnected()
-        ? micAdapterRef.current.latencyOffsetMs
-        : 0;
+      const latency = isReplayRun
+        ? 0
+        : midiAdapterRef.current?.isConnected()
+          ? 3
+          : micAdapterRef.current?.isConnected()
+            ? micAdapterRef.current.latencyOffsetMs
+            : 0;
+
+      const effectivePracticeMode: PracticePlayMode = isReplayRun
+        ? 'performance'
+        : practiceModeRef.current;
 
       if (!scoringEngineRef.current) {
         scoringEngineRef.current = new ScoringEngine(currentSong, {
           latencyOffsetMs: latency,
           loopRange: effectiveLoop,
+          practiceMode: effectivePracticeMode,
         });
       } else {
         scoringEngineRef.current.reset(currentSong, {
           latencyOffsetMs: latency,
           loopRange: effectiveLoop,
+          practiceMode: effectivePracticeMode,
         });
       }
 
       syncScoreState(scoringEngineRef.current.getState());
       setIsPlaying(autoPlay);
     },
-    [getPlayWindowBounds, syncScoreState],
+    [clearReplayTimers, getPlayWindowBounds, syncScoreState],
   );
 
   useEffect(() => {
@@ -354,7 +612,76 @@ export default function PianoTutorStagePage() {
     resetRunToStart(false);
   }, [song, resetRunToStart]);
 
-  // Main requestAnimationFrame Game Clock Loop (Count-in, Backing Synth, Mic Expected Notes, Scoring, Loop, Finale)
+  // Persist Personal Best & Concert Replay when a full song completes
+  const finalizePerformance = useCallback(
+    async (completedSong: SongDocument, finalState: GameScoreState) => {
+      const profileId = effectiveProfileIdRef.current;
+      const currentLevel = levelRef.current;
+
+      // Flush any notes still held at song end
+      activeRecordingStartsRef.current.forEach((started, midiNote) => {
+        recordedFramesRef.current.push({
+          midiNote,
+          velocity: started.velocity,
+          songTimeMs: started.songTimeMs,
+          durationMs: 320,
+        });
+      });
+      activeRecordingStartsRef.current.clear();
+
+      try {
+        const { isNewBest, best } = await recordPersonalBest({
+          profileId,
+          songId: completedSong.id,
+          level: currentLevel,
+          score: finalState.score,
+          rank: finalState.rank,
+          accuracyPercent: finalState.accuracyPercent,
+          maxStreak: finalState.maxStreak,
+        });
+        setLatestIsNewBest(isNewBest);
+        setLatestResultBest(best);
+        const allBests = await listPersonalBests(profileId);
+        setPersonalBests(allBests);
+      } catch (err) {
+        console.error('Failed to persist personal best:', err);
+      }
+
+      if (recordedFramesRef.current.length > 0) {
+        const sortedFrames = [...recordedFramesRef.current].sort(
+          (a, b) => a.songTimeMs - b.songTimeMs,
+        );
+        const replayRecord: ConcertReplayRecord = {
+          id: `replay-${completedSong.id}-L${currentLevel}-${Date.now()}`,
+          profileId,
+          songId: completedSong.id,
+          songTitle: completedSong.title,
+          level: currentLevel,
+          score: finalState.score,
+          rank: finalState.rank,
+          accuracyPercent: finalState.accuracyPercent,
+          maxStreak: finalState.maxStreak,
+          recordedAt: Date.now(),
+          frames: sortedFrames,
+        };
+        try {
+          await saveConcertReplay(replayRecord);
+          const bestReplay = await getBestConcertReplay(
+            profileId,
+            completedSong.id,
+            currentLevel,
+          );
+          setAvailableReplay(bestReplay ?? replayRecord);
+        } catch (err) {
+          console.error('Failed to persist concert replay:', err);
+          setAvailableReplay(replayRecord);
+        }
+      }
+    },
+    [],
+  );
+
+  // Main requestAnimationFrame Game Clock Loop
   useEffect(() => {
     if (!song) return;
 
@@ -363,13 +690,14 @@ export default function PianoTutorStagePage() {
     let lastCountInBeatSent = -1;
     let lastUiSyncTs = 0;
     let lastUpcomingKey = '';
+    let lastWaitingKey = '';
 
     const tick = (frameTs: number) => {
       const dtRealMs = Math.min(80, Math.max(0, frameTs - lastFrameTs));
       lastFrameTs = frameTs;
 
       const currentSong = songRef.current;
-      const currentLoop = loopRangeRef.current;
+      const currentLoop = isReplayingRef.current ? null : loopRangeRef.current;
       const engine = scoringEngineRef.current;
       const synth = synthRef.current;
       const mic = micAdapterRef.current;
@@ -380,10 +708,31 @@ export default function PianoTutorStagePage() {
 
         if (isPlayingRef.current) {
           const prevTimeMs = currentTimeMsRef.current;
-          const nextTimeMs = prevTimeMs + dtRealMs * playbackRateRef.current;
+          let nextTimeMs = prevTimeMs + dtRealMs * playbackRateRef.current;
+
+          // Phase 3: Explorer Wait Mode — gently hold clock right on strike line until keys are played
+          let activeWaitingNotes: number[] = [];
+          if (
+            !isReplayingRef.current &&
+            practiceModeRef.current === 'explorer' &&
+            nextTimeMs >= startMs
+          ) {
+            const waiting = engine.getWaitingNotes(nextTimeMs);
+            if (waiting.length > 0) {
+              nextTimeMs = waiting[0].startTimeMs;
+              activeWaitingNotes = waiting.map((n) => n.midiNote);
+            }
+          }
+
+          const nextWaitKey = activeWaitingNotes.join(',');
+          if (nextWaitKey !== lastWaitingKey) {
+            lastWaitingKey = nextWaitKey;
+            setWaitingMidis(new Set(activeWaitingNotes));
+          }
+
           currentTimeMsRef.current = nextTimeMs;
 
-          // 1. 4-Beat (or 3-Beat for 3/4) Visual + Audio Count-In before startMs
+          // 1. Visual + Audio Count-In before startMs
           if (nextTimeMs < startMs) {
             const elapsedCountIn = nextTimeMs - (startMs - countInMs);
             const beatNum = Math.min(
@@ -401,7 +750,50 @@ export default function PianoTutorStagePage() {
               setCountInBeat(null);
             }
 
-            // 2. Auto-play Backing Accompaniment Notes (e.g., Left Hand in Levels 1 & 2)
+            // 2. Phase 4 Concert Replay Mode: fire recorded performance frames live!
+            if (isReplayingRef.current && replayRecordRef.current) {
+              const frames = replayRecordRef.current.frames;
+              for (let idx = 0; idx < frames.length; idx++) {
+                if (replayFiredIndicesRef.current.has(idx)) continue;
+                const fr = frames[idx];
+                if (fr.songTimeMs <= nextTimeMs) {
+                  replayFiredIndicesRef.current.add(idx);
+
+                  const scaledDur = fr.durationMs / Math.max(0.25, playbackRateRef.current);
+                  synth?.playNote(fr.midiNote, scaledDur, Math.max(0.45, fr.velocity));
+
+                  // Light up Keyboard61 for the recorded key duration
+                  activeMidisRef.current.add(fr.midiNote);
+                  setActiveMidis(new Set(activeMidisRef.current));
+                  const relTimer = window.setTimeout(() => {
+                    activeMidisRef.current.delete(fr.midiNote);
+                    setActiveMidis(new Set(activeMidisRef.current));
+                  }, Math.min(2500, Math.max(90, scaledDur)));
+                  replayKeyReleaseTimersRef.current.push(relTimer);
+
+                  // Drive ScoringEngine & Waterfall flames/sparks!
+                  const syntheticEvent: NoteEvent = {
+                    midiNote: fr.midiNote,
+                    pitchClass: ((fr.midiNote % 12) + 12) % 12,
+                    velocity: fr.velocity,
+                    timestampMs: performance.now(),
+                    confidence: 1,
+                    source: 'usb-midi',
+                  };
+                  const fb = engine.handleNoteOn(syntheticEvent, nextTimeMs);
+                  if (fb) {
+                    evaluatedJudgmentsRef.current.set(fb.noteId, fb.judgment);
+                    feedbackQueueRef.current.push(fb);
+                    syncScoreState(engine.getState());
+                    if (fb.judgment !== 'MISS') {
+                      flashRecentHit(fb.midiNote, fb.hand);
+                    }
+                  }
+                }
+              }
+            }
+
+            // 3. Auto-play Backing Accompaniment Notes (e.g., Left Hand in Levels 1 & 2)
             for (const bn of currentSong.backingNotes) {
               if (bn.startTimeMs < startMs || bn.startTimeMs > endMs) continue;
               if (
@@ -415,7 +807,7 @@ export default function PianoTutorStagePage() {
               }
             }
 
-            // 3. Advance Scoring Engine (detect missed notes non-punitively & drain overdrive)
+            // 4. Advance Scoring Engine
             const misses = engine.advanceTime(nextTimeMs);
             if (misses.length > 0) {
               for (const m of misses) {
@@ -426,32 +818,51 @@ export default function PianoTutorStagePage() {
               syncScoreState(engine.getState());
             }
 
-            // 4. Feed upcoming expected MIDI notes to MicInputAdapter for Score-Informed FFT polyphony
-            if (mic?.isConnected()) {
-              const expected = engine.getExpectedNotesAt(nextTimeMs, 320);
-              mic.setExpectedMidiNotes(expected.map((n) => n.midiNote));
+            // 5. Feed upcoming/waiting expected MIDI notes to MicInputAdapter for Score-Informed FFT
+            if (mic?.isConnected() && !isReplayingRef.current) {
+              if (activeWaitingNotes.length > 0) {
+                mic.setExpectedMidiNotes(activeWaitingNotes);
+              } else {
+                const expected = engine.getExpectedNotesAt(nextTimeMs, 320);
+                mic.setExpectedMidiNotes(expected.map((n) => n.midiNote));
+              }
             }
 
-            // 5. Handle A-B Loop Wrap OR End-of-Song Finale!
-            if (currentLoop) {
+            // 6. Handle A-B Loop Wrap OR End-of-Song Finale / Replay Finish
+            if (currentLoop && !isReplayingRef.current) {
               if (nextTimeMs >= endMs + 280) {
-                // Seamless A-B measure loop restart with 1-measure count-in
                 currentTimeMsRef.current = startMs - countInMs;
                 evaluatedJudgmentsRef.current.clear();
                 feedbackQueueRef.current.length = 0;
                 playedBackingIdsRef.current.clear();
                 lastCountInBeatSent = -1;
                 engine.reset(currentSong, {
-                  latencyOffsetMs: mic?.isConnected() ? mic.latencyOffsetMs : 0,
+                  latencyOffsetMs: midiAdapterRef.current?.isConnected()
+                    ? 3
+                    : mic?.isConnected()
+                      ? mic.latencyOffsetMs
+                      : 0,
                   loopRange: currentLoop,
+                  practiceMode: practiceModeRef.current,
                 });
                 syncScoreState(engine.getState());
               }
             } else if (nextTimeMs >= currentSong.durationMs + 600) {
               setIsPlaying(false);
               setCountInBeat(null);
-              syncScoreState(engine.getState());
-              setShowResults(true);
+              setWaitingMidis(new Set());
+              const finalState = engine.getState();
+              syncScoreState(finalState);
+
+              if (isReplayingRef.current) {
+                setIsReplaying(false);
+                replayRecordRef.current = null;
+                engine.setPracticeMode(practiceModeRef.current);
+                setShowResults(true);
+              } else {
+                void finalizePerformance(currentSong, finalState);
+                setShowResults(true);
+              }
             }
           }
         }
@@ -461,7 +872,6 @@ export default function PianoTutorStagePage() {
           lastUiSyncTs = frameTs;
 
           if (mic?.isConnected()) {
-            // Boost gentle piano RMS into crisp visual meter 0..1
             const rawLvl = mic.getInputLevel();
             setMicLevel(Math.min(1, rawLvl * 7.5));
           }
@@ -491,13 +901,12 @@ export default function PianoTutorStagePage() {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [song, getPlayWindowBounds, syncScoreState]);
+  }, [song, getPlayWindowBounds, syncScoreState, flashRecentHit, finalizePerformance]);
 
-  // Handlers
+  // Transport Handlers
   const handleTogglePlay = useCallback(() => {
-    const synth = synthRef.current;
-    if (synth) {
-      void synth.resume();
+    if (synthRef.current) {
+      void synthRef.current.resume();
     }
     const currentSong = songRef.current;
     if (!currentSong) return;
@@ -510,19 +919,17 @@ export default function PianoTutorStagePage() {
 
     const { startMs, endMs } = getPlayWindowBounds(
       currentSong,
-      loopRangeRef.current,
+      isReplayingRef.current ? null : loopRangeRef.current,
     );
 
-    // If at start or already finished, launch cleanly with 1-measure count-in
     if (
       currentTimeMsRef.current <= startMs + 5 ||
       currentTimeMsRef.current >= endMs + 200
     ) {
-      resetRunToStart(true);
+      resetRunToStart(true, undefined, isReplayingRef.current ? replayRecordRef.current : null);
       return;
     }
 
-    // Resume mid-song directly
     setShowResults(false);
     setIsPlaying(true);
   }, [getPlayWindowBounds, resetRunToStart]);
@@ -540,6 +947,20 @@ export default function PianoTutorStagePage() {
     }
   }, [syncScoreState]);
 
+  const handleWatchReplay = useCallback(() => {
+    if (!availableReplay) return;
+    if (synthRef.current) void synthRef.current.resume();
+    resetRunToStart(true, null, availableReplay);
+  }, [availableReplay, resetRunToStart]);
+
+  const handleStopReplay = useCallback(() => {
+    clearReplayTimers();
+    activeMidisRef.current.clear();
+    setActiveMidis(new Set());
+    resetRunToStart(false, loopRangeRef.current, null);
+  }, [clearReplayTimers, resetRunToStart]);
+
+  // Mic & USB/BLE MIDI Handlers
   const handleToggleMic = useCallback(async () => {
     const mic = micAdapterRef.current;
     if (!mic) return;
@@ -549,7 +970,9 @@ export default function PianoTutorStagePage() {
       await mic.disconnect();
       setIsMicConnected(false);
       setMicLevel(0);
-      scoringEngineRef.current?.setLatencyOffsetMs(0);
+      scoringEngineRef.current?.setLatencyOffsetMs(
+        midiAdapterRef.current?.isConnected() ? 3 : 0,
+      );
       return;
     }
 
@@ -557,15 +980,49 @@ export default function PianoTutorStagePage() {
     try {
       await mic.connect();
       setIsMicConnected(true);
-      scoringEngineRef.current?.setLatencyOffsetMs(mic.latencyOffsetMs);
+      if (!midiAdapterRef.current?.isConnected()) {
+        scoringEngineRef.current?.setLatencyOffsetMs(mic.latencyOffsetMs);
+      }
     } catch (err) {
       console.error('Mic connect failed:', err);
       setIsMicConnected(false);
-      setMicError(
-        'Não foi possível acessar o microfone. Verifique a permissão no navegador.',
-      );
+      setMicError('Não foi possível acessar o microfone. Verifique a permissão no navegador.');
     } finally {
       setIsMicConnecting(false);
+    }
+  }, []);
+
+  const handleToggleMidi = useCallback(async () => {
+    const midi = midiAdapterRef.current;
+    if (!midi) return;
+    setMidiError(null);
+
+    if (!WebMidiAdapter.isSupported()) {
+      setMidiError(
+        'Web MIDI não é suportado neste navegador. Use o Chrome no Android (OTG) ou Desktop.',
+      );
+      return;
+    }
+
+    if (midi.isConnected()) {
+      await midi.disconnect();
+      setIsMidiConnected(false);
+      setMidiDevices([]);
+      scoringEngineRef.current?.setLatencyOffsetMs(
+        micAdapterRef.current?.isConnected() ? micAdapterRef.current.latencyOffsetMs : 0,
+      );
+      return;
+    }
+
+    try {
+      await midi.connect();
+      setIsMidiConnected(true);
+      setMidiDevices(midi.getConnectedDevices());
+      scoringEngineRef.current?.setLatencyOffsetMs(3);
+    } catch (err) {
+      console.error('Web MIDI connect failed:', err);
+      setIsMidiConnected(false);
+      setMidiError('Não foi possível ativar o Web MIDI. Conecte o cabo USB do Revas KB-330 e tente novamente.');
     }
   }, []);
 
@@ -575,45 +1032,103 @@ export default function PianoTutorStagePage() {
     const nextMuted = !synth.isMuted();
     synth.setMuted(nextMuted);
     setIsSynthMuted(nextMuted);
-  }, []);
+    persistPreferencePatch({ synthMuted: nextMuted });
+  }, [persistPreferencePatch]);
 
-  const handleUploadMusicXml = useCallback(async (file: File) => {
-    setLoadError(null);
-    try {
-      const xmlText = await file.text();
-      const baseName = file.name.replace(/\.(musicxml|xml)$/i, '');
-      const id = `custom-${Date.now()}`;
-      // Validate parsing immediately before switching
-      const parsed = parseMusicXmlToSong(xmlText, {
-        id,
-        level: 1,
-        layout: keyboardLayout,
-        subtitleOverride: 'Partitura Importada',
-      });
-      const entry: CustomUploadedSong = {
-        id,
-        title: parsed.title || baseName,
-        subtitle: `${parsed.measures.length} compassos · ${parsed.bpm} BPM`,
-        xmlText,
-      };
-      setCustomSongs((prev) => [entry, ...prev]);
-      setLoopRange(null);
-      setActiveSource({
-        id,
-        subtitleOverride: 'Partitura Importada',
-        xmlText,
-      });
-    } catch (err) {
-      console.error('Upload XML failed:', err);
-      setLoadError(
-        'O arquivo não parece ser um MusicXML (.musicxml / .xml) válido. Exporte sem compressão no MuseScore.',
-      );
-    }
-  }, [keyboardLayout]);
+  // Preference Toggle Handlers (auto-saved to active profile!)
+  const handleToggleNotation = useCallback(() => {
+    setNotationMode((prev) => {
+      const next: NoteNotationMode = prev === 'cde' ? 'doremi' : 'cde';
+      persistPreferencePatch({ notationMode: next });
+      return next;
+    });
+  }, [persistPreferencePatch]);
 
-  const handleSelectCustomSong = useCallback((custom: CustomUploadedSong) => {
+  const handleToggleTheme = useCallback(() => {
+    setThemeMode((prev) => {
+      const next: VisualThemeMode = prev === 'arcade' ? 'zen' : 'arcade';
+      persistPreferencePatch({ themeMode: next });
+      return next;
+    });
+  }, [persistPreferencePatch]);
+
+  const handleTogglePracticeMode = useCallback(() => {
+    setPracticeMode((prev) => {
+      const next: PracticePlayMode = prev === 'performance' ? 'explorer' : 'performance';
+      scoringEngineRef.current?.setPracticeMode(next);
+      if (next === 'performance') {
+        setWaitingMidis(new Set());
+      }
+      persistPreferencePatch({ practiceMode: next });
+      return next;
+    });
+  }, [persistPreferencePatch]);
+
+  const handleCycleReadingAid = useCallback(() => {
+    setReadingAidMode((prev) => {
+      const idx = READING_AID_ORDER.indexOf(prev);
+      const next = READING_AID_ORDER[(idx + 1) % READING_AID_ORDER.length];
+      persistPreferencePatch({ readingAidMode: next });
+      return next;
+    });
+  }, [persistPreferencePatch]);
+
+  const handleChangeKeyboardLayout = useCallback(
+    (layout: KeyboardLayoutMode) => {
+      setKeyboardLayout(layout);
+      persistPreferencePatch({ keyboardLayout: layout });
+    },
+    [persistPreferencePatch],
+  );
+
+  // Universal File Upload (.musicxml, .xml, .mxl, .mid, .midi) + IndexedDB Persistence
+  const handleUploadSongFile = useCallback(
+    async (file: File) => {
+      setLoadError(null);
+      try {
+        const buffer = await file.arrayBuffer();
+        const imported = await importSongFileToMusicXml(file.name, buffer);
+        const id = `custom-${Date.now()}`;
+        const parsed = parseMusicXmlToSong(imported.xmlText, {
+          id,
+          level: 1,
+          layout: keyboardLayout,
+          subtitleOverride: `Importada (${imported.format.toUpperCase()})`,
+        });
+
+        const storedSong: StoredCustomSong = {
+          id,
+          profileId: effectiveProfileIdRef.current,
+          title: parsed.title || imported.title,
+          subtitle: `${parsed.measures.length} compassos · ${parsed.bpm} BPM`,
+          format: imported.format,
+          xmlText: imported.xmlText,
+          addedAt: Date.now(),
+        };
+
+        await saveCustomSong(storedSong);
+        setCustomSongs((prev) => [storedSong, ...prev]);
+        setLoopRange(null);
+        setIsReplaying(false);
+        setActiveSource({
+          id,
+          subtitleOverride: storedSong.subtitle,
+          xmlText: storedSong.xmlText,
+        });
+      } catch (err) {
+        console.error('Universal file import failed:', err);
+        setLoadError(
+          'Não foi possível importar este arquivo. Use arquivos .musicxml, .xml, .mxl (MuseScore) ou .mid válidos.',
+        );
+      }
+    },
+    [keyboardLayout],
+  );
+
+  const handleSelectCustomSong = useCallback((custom: StoredCustomSong) => {
     setLoadError(null);
     setLoopRange(null);
+    setIsReplaying(false);
     setShowResults(false);
     setActiveSource({
       id: custom.id,
@@ -622,13 +1137,23 @@ export default function PianoTutorStagePage() {
     });
   }, []);
 
+  const handleDeleteCustomSong = useCallback(async (songId: string) => {
+    try {
+      await deleteCustomSong(songId);
+      setCustomSongs((prev) => prev.filter((s) => s.id !== songId));
+    } catch (err) {
+      console.error('Failed to delete custom song:', err);
+    }
+  }, []);
+
+  // A–B Loop Handlers
   const handlePracticeLoop = useCallback(
     (range: LoopRange) => {
       setLoopRange(range);
       loopRangeRef.current = range;
       setShowResults(false);
       if (synthRef.current) void synthRef.current.resume();
-      resetRunToStart(true, range);
+      resetRunToStart(true, range, null);
     },
     [resetRunToStart],
   );
@@ -636,12 +1161,54 @@ export default function PianoTutorStagePage() {
   const handleClearLoop = useCallback(() => {
     setLoopRange(null);
     loopRangeRef.current = null;
-    resetRunToStart(false, null);
+    resetRunToStart(false, null, null);
   }, [resetRunToStart]);
 
-  // Global keyboard shortcuts (Space = Play/Pause, Enter = Overdrive, Escape = close overlays)
+  // Profile Portal Callbacks (Phase 2)
+  const handleProfileUnlocked = useCallback(
+    (profile: PlayerProfile) => {
+      setActiveProfile(profile);
+      setActiveProfileId(profile.id);
+      applyPreferences(profile.preferences);
+      setIsPortalOpen(false);
+      void refreshProfileData(profile.id);
+    },
+    [applyPreferences, refreshProfileData],
+  );
+
+  const handleProfileCreated = useCallback(
+    (profile: PlayerProfile) => {
+      setProfiles((prev) => [...prev, profile]);
+      setActiveProfile(profile);
+      setActiveProfileId(profile.id);
+      applyPreferences(profile.preferences);
+      setIsPortalOpen(false);
+      void refreshProfileData(profile.id);
+    },
+    [applyPreferences, refreshProfileData],
+  );
+
+  const handleEnterFreeMode = useCallback(() => {
+    setActiveProfile(null);
+    setActiveProfileId(null);
+    setIsPortalOpen(false);
+    void refreshProfileData(FREE_PROFILE_ID);
+  }, [refreshProfileData]);
+
+  const handlePreviewPortalNote = useCallback((midiNote: number) => {
+    const synth = synthRef.current;
+    if (!synth) return;
+    void synth.resume();
+    synth.playNote(midiNote, 360, 0.8);
+  }, []);
+
+  // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isPortalOpenRef.current) {
+        if (e.code === 'Escape') setIsPortalOpen(false);
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -653,7 +1220,10 @@ export default function PianoTutorStagePage() {
         e.preventDefault();
         handleTogglePlay();
       } else if (e.code === 'Enter') {
-        if (!scoreStateRef.current.isOverdriveActive && scoreStateRef.current.overdriveCharge >= 50) {
+        if (
+          !scoreStateRef.current.isOverdriveActive &&
+          scoreStateRef.current.overdriveCharge >= 50
+        ) {
           e.preventDefault();
           handleActivateOverdrive();
         }
@@ -675,6 +1245,16 @@ export default function PianoTutorStagePage() {
     virtualAdapterRef.current?.triggerNoteOff(midiNote);
   }, []);
 
+  // Merge upcoming targets with Explorer waiting keys so waiting keys glow brightly on Keyboard61
+  const highlightedTargets = useMemo(() => {
+    if (waitingMidis.size === 0) return upcomingTargets;
+    const merged = new Map(upcomingTargets);
+    waitingMidis.forEach((midi) => {
+      if (!merged.has(midi)) merged.set(midi, 'right');
+    });
+    return merged;
+  }, [upcomingTargets, waitingMidis]);
+
   // Split view proportions adapted for Tablet vs Compact Android Phone Landscape
   const sheetHeightClass =
     viewMode === 'sheet'
@@ -695,37 +1275,47 @@ export default function PianoTutorStagePage() {
       <GuitarHeroHud
         songTitle={song?.title ?? 'Carregando...'}
         songSubtitle={song?.subtitle}
+        totalMeasures={song?.measures.length ?? 1}
+        activeProfile={activeProfile}
         scoreState={scoreState}
         isPlaying={isPlaying}
+        isReplaying={isReplaying}
         countInBeat={countInBeat}
         level={level}
         playbackRate={playbackRate}
         viewMode={viewMode}
         notationMode={notationMode}
         themeMode={themeMode}
+        practiceMode={practiceMode}
+        readingAidMode={readingAidMode}
         isMicConnected={isMicConnected}
         isMicConnecting={isMicConnecting}
         micLevel={micLevel}
         micError={micError}
+        isMidiSupported={isMidiSupported}
+        isMidiConnected={isMidiConnected}
+        midiDevices={midiDevices}
+        midiError={midiError}
         isSynthMuted={isSynthMuted}
         loopRange={loopRange}
         compact={isCompactLandscape}
+        onOpenPortal={() => setIsPortalOpen(true)}
         onOpenSongDrawer={() => setIsDrawerOpen(true)}
         onTogglePlay={handleTogglePlay}
         onRestart={handleRestart}
         onActivateOverdrive={handleActivateOverdrive}
         onToggleMic={handleToggleMic}
+        onToggleMidi={handleToggleMidi}
         onToggleSynthMute={handleToggleSynthMute}
         onChangeLevel={(lvl) => setLevel(lvl)}
         onChangePlaybackRate={(rate) => setPlaybackRate(rate)}
         onChangeViewMode={(mode) => setViewMode(mode)}
-        onToggleNotation={() =>
-          setNotationMode((prev) => (prev === 'cde' ? 'doremi' : 'cde'))
-        }
-        onToggleTheme={() =>
-          setThemeMode((prev) => (prev === 'arcade' ? 'zen' : 'arcade'))
-        }
-        onUploadMusicXml={handleUploadMusicXml}
+        onToggleNotation={handleToggleNotation}
+        onToggleTheme={handleToggleTheme}
+        onTogglePracticeMode={handleTogglePracticeMode}
+        onCycleReadingAid={handleCycleReadingAid}
+        onUploadSongFile={handleUploadSongFile}
+        onApplyLoop={handlePracticeLoop}
         onClearLoop={handleClearLoop}
       />
 
@@ -745,7 +1335,7 @@ export default function PianoTutorStagePage() {
 
       {/* Main Performance Stage */}
       <section className="flex-1 min-h-0 flex flex-col overflow-hidden">
-        {/* 1. Synchronized OSMD Sheet Music Strip (Hybrid or Sheet-only) */}
+        {/* 1. Synchronized OSMD Sheet Music Strip */}
         {viewMode !== 'waterfall' && (
           <div className={sheetHeightClass}>
             <SheetMusicView
@@ -755,12 +1345,14 @@ export default function PianoTutorStagePage() {
               compact={isCompactLandscape}
               fullHeight={viewMode === 'sheet'}
               loopRange={loopRange}
+              readingAidMode={readingAidMode}
+              practiceMode={practiceMode}
               isOverdriveActive={scoreState.isOverdriveActive && themeMode === 'arcade'}
             />
           </div>
         )}
 
-        {/* 2. 60fps Guitar Hero Waterfall Highway (Hybrid or Waterfall-only) */}
+        {/* 2. 60fps Guitar Hero Waterfall Highway */}
         {viewMode !== 'sheet' && (
           <div className="flex-1 min-h-0 relative">
             <WaterfallHighway
@@ -768,6 +1360,11 @@ export default function PianoTutorStagePage() {
               layout={keyboardLayout}
               notationMode={notationMode}
               themeMode={themeMode}
+              readingAidMode={readingAidMode}
+              practiceMode={practiceMode}
+              waitingMidis={waitingMidis}
+              isReplaying={isReplaying}
+              onStopReplay={handleStopReplay}
               playbackRate={playbackRate}
               isPlaying={isPlaying}
               countInBeat={countInBeat}
@@ -789,7 +1386,7 @@ export default function PianoTutorStagePage() {
             notationMode={notationMode}
             themeMode={themeMode}
             activeMidis={activeMidis}
-            upcomingTargets={upcomingTargets}
+            upcomingTargets={highlightedTargets}
             recentHitMidis={recentHitMidis}
             effectiveMultiplier={scoreState.effectiveMultiplier}
             isOverdriveActive={scoreState.isOverdriveActive && themeMode === 'arcade'}
@@ -800,27 +1397,51 @@ export default function PianoTutorStagePage() {
         </div>
       </section>
 
-      {/* Slide-Over Song Library Drawer */}
+      {/* Phase 2: 6-Note Secret Melody Portal & Profile Creator */}
+      <MelodyPortalModal
+        open={isPortalOpen}
+        profiles={profiles}
+        activeProfile={activeProfile}
+        notationMode={notationMode}
+        eventBus={eventBusInstance}
+        isMicConnected={isMicConnected}
+        isMidiConnected={isMidiConnected}
+        onToggleMic={handleToggleMic}
+        onToggleMidi={handleToggleMidi}
+        onPreviewNote={handlePreviewPortalNote}
+        onProfileUnlocked={handleProfileUnlocked}
+        onProfileCreated={handleProfileCreated}
+        onEnterFreeMode={handleEnterFreeMode}
+        onClose={() => setIsPortalOpen(false)}
+      />
+
+      {/* Slide-Over Persistent Song Library Drawer (.musicxml / .mxl / .mid) */}
       <SongSelectorDrawer
         open={isDrawerOpen}
         seedSongs={SEED_SONGS}
         customSongs={customSongs}
+        personalBests={personalBests}
         activeSongId={activeSource?.id ?? ''}
         activeLevel={level}
         keyboardLayout={keyboardLayout}
         onSelectSeedSong={loadSeedSong}
         onSelectCustomSong={handleSelectCustomSong}
-        onUploadMusicXml={handleUploadMusicXml}
-        onChangeKeyboardLayout={(lay) => setKeyboardLayout(lay)}
+        onDeleteCustomSong={handleDeleteCustomSong}
+        onUploadSongFile={handleUploadSongFile}
+        onChangeKeyboardLayout={handleChangeKeyboardLayout}
         onClose={() => setIsDrawerOpen(false)}
       />
 
-      {/* Celebratory Finale & Measure Heatmap A-B Loop Modal */}
+      {/* Celebratory Finale, Measure Heatmap A-B Loop & Concert Replay Modal */}
       <ResultsModal
         open={showResults}
         song={song}
         level={level}
         scoreState={scoreState}
+        personalBest={latestResultBest}
+        isNewBest={latestIsNewBest}
+        hasReplay={Boolean(availableReplay && availableReplay.frames.length > 0)}
+        onWatchReplay={handleWatchReplay}
         onReplay={handleRestart}
         onPracticeLoop={handlePracticeLoop}
         onOpenSongDrawer={() => {

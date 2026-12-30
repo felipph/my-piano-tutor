@@ -1,5 +1,6 @@
 import type {
   DifficultyLevel,
+  DynamicMarking,
   HandTrack,
   KeyboardLayoutMode,
   ScoreNote,
@@ -34,7 +35,17 @@ interface ParsedNote {
   voice: string;
   tieStart: boolean;
   tieStop: boolean;
+  dynamic?: DynamicMarking;
 }
+
+const DYNAMIC_MARK_MAP: Record<string, DynamicMarking> = {
+  pp: 'p',
+  p: 'p',
+  mp: 'p',
+  mf: 'mf',
+  f: 'f',
+  ff: 'f',
+};
 
 function localName(node: Element): string {
   return node.localName || node.tagName.replace(/^.*:/, '');
@@ -103,6 +114,24 @@ function beatUnitToQuarterFactor(beatUnit: string): number {
     default:
       return 1;
   }
+}
+
+function readDynamicFromDirection(direction: Element): DynamicMarking | null {
+  const directionTypes = childElements(direction, 'direction-type');
+  const dynamicsNodes = [
+    ...directionTypes.flatMap((el) => childElements(el, 'dynamics')),
+    ...childElements(direction, 'dynamics'),
+  ];
+
+  for (const dynamics of dynamicsNodes) {
+    for (const mark of Array.from(dynamics.children)) {
+      const mapped = DYNAMIC_MARK_MAP[localName(mark).toLowerCase()];
+      if (mapped) {
+        return mapped;
+      }
+    }
+  }
+  return null;
 }
 
 function readTempoFromDirection(direction: Element, currentBpm: number): number {
@@ -190,6 +219,7 @@ function toScoreNote(note: ParsedNote, index: number, isStarPhrase: boolean): Sc
     durationMs: note.durationMs,
     velocity: note.velocity,
     isStarPhrase,
+    ...(note.dynamic ? { dynamic: note.dynamic } : {}),
   };
 }
 
@@ -300,6 +330,8 @@ export function parseMusicXmlToSong(
     bpm = 120;
     beats = 4;
     beatType = 4;
+    const activeDynamicByStaff = new Map<number, DynamicMarking>();
+    let globalDynamic: DynamicMarking | undefined;
 
     const measureEls = childElements(part, 'measure');
     for (const measureEl of measureEls) {
@@ -334,6 +366,16 @@ export function parseMusicXmlToSong(
             const nextBpm = Number(soundTempo);
             if (Number.isFinite(nextBpm) && nextBpm > 0) {
               bpm = nextBpm;
+            }
+          }
+          const dynamic = readDynamicFromDirection(node);
+          if (dynamic) {
+            const staffText = textOf(node, 'staff');
+            const staff = staffText ? Number(staffText) : Number.NaN;
+            if (Number.isFinite(staff) && staff > 0) {
+              activeDynamicByStaff.set(staff, dynamic);
+            } else {
+              globalDynamic = dynamic;
             }
           }
           continue;
@@ -387,6 +429,7 @@ export function parseMusicXmlToSong(
             const folded = foldMidiToKeyboardRange(rawMidi, layout);
             const staffText = textOf(node, 'staff');
             const staff = staffText ? Number(staffText) : null;
+            const resolvedStaff = Number.isFinite(staff) ? staff : null;
             const voice = textOf(node, 'voice') || '1';
             const ties = childElements(node, 'tie');
             const notations = firstChild(node, 'notations');
@@ -410,10 +453,13 @@ export function parseMusicXmlToSong(
               startTimeMs: measureStartMs + divisionsToMs(startDivisions, divisionsPerQuarter, bpm),
               durationMs: divisionsToMs(durationDivisions, divisionsPerQuarter, bpm),
               velocity: 0.78,
-              staff: Number.isFinite(staff) ? staff : null,
+              staff: resolvedStaff,
               voice,
               tieStart,
               tieStop,
+              dynamic:
+                (resolvedStaff !== null ? activeDynamicByStaff.get(resolvedStaff) : undefined) ??
+                globalDynamic,
             });
           }
         }

@@ -1,13 +1,16 @@
 'use client';
 
 import React, { useEffect, useRef } from 'react';
-import { midiToNoteName } from '@/engine';
+import { Compass, Film, X } from 'lucide-react';
+import { isLedgerLineMidi, midiToNoteName } from '@/engine';
 import {
   GameScoreState,
   HitFeedbackEvent,
   HitJudgment,
   KeyboardLayoutMode,
   NoteNotationMode,
+  PracticePlayMode,
+  ReadingAidMode,
   SongDocument,
   VisualThemeMode,
 } from '@/types/music';
@@ -64,6 +67,11 @@ export interface WaterfallHighwayProps {
   layout?: KeyboardLayoutMode;
   notationMode: NoteNotationMode;
   themeMode: VisualThemeMode;
+  readingAidMode?: ReadingAidMode;
+  practiceMode?: PracticePlayMode;
+  waitingMidis?: Set<number>;
+  isReplaying?: boolean;
+  onStopReplay?: () => void;
   playbackRate: number;
   isPlaying: boolean;
   countInBeat: number | null;
@@ -171,6 +179,11 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
   layout = '61-key',
   notationMode,
   themeMode,
+  readingAidMode = 'all',
+  practiceMode = 'performance',
+  waitingMidis,
+  isReplaying = false,
+  onStopReplay,
   playbackRate,
   isPlaying,
   countInBeat,
@@ -191,6 +204,9 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
     layout,
     notationMode,
     themeMode,
+    readingAidMode,
+    practiceMode,
+    waitingMidis,
     playbackRate,
     isPlaying,
     loopRange,
@@ -200,6 +216,9 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
     layout,
     notationMode,
     themeMode,
+    readingAidMode,
+    practiceMode,
+    waitingMidis,
     playbackRate,
     isPlaying,
     loopRange,
@@ -236,7 +255,7 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
     const flares: ColumnFlare[] = [];
     const callouts: FloatingCallout[] = [];
     const rings: StrikeRing[] = [];
-    const MAX_PARTICLES = 240;
+    const MAX_PARTICLES = 260;
 
     let rafId = 0;
     let lastFrameTs = performance.now();
@@ -254,16 +273,20 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
       const colW = geom.widthRatio * width;
 
       const isOverdrive = event.isOverdriveHit;
-      const baseColor = isOverdrive
-        ? '#fbbf24'
-        : event.hand === 'left'
-          ? '#c084fc'
-          : '#22d3ee';
+      const isExpressive = Boolean(event.expressiveBonus);
+      const baseColor =
+        isOverdrive || isExpressive
+          ? '#fbbf24'
+          : event.hand === 'left'
+            ? '#c084fc'
+            : '#22d3ee';
       const secondaryColor = isOverdrive
         ? '#22d3ee'
-        : event.hand === 'left'
-          ? '#fbbf24'
-          : '#34d399';
+        : isExpressive
+          ? '#fef08a'
+          : event.hand === 'left'
+            ? '#fbbf24'
+            : '#34d399';
 
       // In Zen mode: subtle calm glow only, zero particles or floating text
       if (mode === 'zen') {
@@ -285,25 +308,37 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
       flares.push({
         x: geom.xLeftRatio * width,
         width: colW,
-        color: isOverdrive ? '#fbbf24' : baseColor,
-        life: isPerfect ? 0.42 : 0.3,
-        maxLife: isPerfect ? 0.42 : 0.3,
-        intensity: isPerfect ? 0.95 : isGood ? 0.65 : 0.35,
+        color: isOverdrive || isExpressive ? '#fbbf24' : baseColor,
+        life: isPerfect || isExpressive ? 0.46 : 0.3,
+        maxLife: isPerfect || isExpressive ? 0.46 : 0.3,
+        intensity: isPerfect || isExpressive ? 0.98 : isGood ? 0.65 : 0.35,
       });
 
-      if (isPerfect || isGood) {
+      if (isPerfect || isGood || isExpressive) {
         rings.push({
           x: cx,
           y: strikeY - 2,
           radius: colW * 0.35,
-          maxRadius: isPerfect ? Math.max(colW * 2.4, 38) : Math.max(colW * 1.7, 26),
-          color: isOverdrive ? '#fde047' : baseColor,
-          life: isPerfect ? 0.36 : 0.28,
-          maxLife: isPerfect ? 0.36 : 0.28,
+          maxRadius:
+            isPerfect || isExpressive
+              ? Math.max(colW * 2.5, 40)
+              : Math.max(colW * 1.7, 26),
+          color: isOverdrive || isExpressive ? '#fde047' : baseColor,
+          life: isPerfect || isExpressive ? 0.38 : 0.28,
+          maxLife: isPerfect || isExpressive ? 0.38 : 0.28,
         });
       }
 
-      const particleCount = isPerfect ? (isOverdrive ? 24 : 18) : isGood ? 11 : 4;
+      const particleCount = isExpressive
+        ? 24
+        : isPerfect
+          ? isOverdrive
+            ? 24
+            : 18
+          : isGood
+            ? 11
+            : 4;
+
       for (let i = 0; i < particleCount; i++) {
         if (particles.length >= MAX_PARTICLES) {
           particles.shift();
@@ -311,17 +346,17 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
         const isFlame = i < Math.ceil(particleCount * 0.45);
         const angle = -Math.PI / 2 + (Math.random() - 0.5) * (isFlame ? 0.65 : 1.55);
         const speed = isFlame
-          ? 90 + Math.random() * 140
-          : 110 + Math.random() * 220;
+          ? 90 + Math.random() * 145
+          : 115 + Math.random() * 230;
 
         particles.push({
           x: cx + (Math.random() - 0.5) * colW * 0.8,
           y: strikeY - 2,
           vx: Math.cos(angle) * speed,
-          vy: Math.sin(angle) * speed - (isPerfect ? 35 : 10),
+          vy: Math.sin(angle) * speed - (isPerfect || isExpressive ? 38 : 10),
           size: isFlame ? 4.5 + Math.random() * 4.5 : 2 + Math.random() * 2.6,
-          life: (isFlame ? 0.38 : 0.52) + Math.random() * 0.22,
-          maxLife: isFlame ? 0.55 : 0.72,
+          life: (isFlame ? 0.38 : 0.54) + Math.random() * 0.22,
+          maxLife: isFlame ? 0.55 : 0.74,
           color:
             i % 3 === 0
               ? '#ffffff'
@@ -332,7 +367,17 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
         });
       }
 
-      if (isPerfect || isGood) {
+      if (isExpressive) {
+        callouts.push({
+          x: Math.min(width - 56, Math.max(56, cx)),
+          y: strikeY - 28,
+          text: 'EXPRESSIVO! ✨',
+          color: '#fde047',
+          life: 0.78,
+          maxLife: 0.78,
+          scale: 1.12,
+        });
+      } else if (isPerfect || isGood) {
         callouts.push({
           x: Math.min(width - 42, Math.max(42, cx)),
           y: strikeY - 24,
@@ -354,6 +399,8 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
         layout: currentLayout,
         notationMode: currentNotation,
         themeMode: currentTheme,
+        readingAidMode: currentReadingAid,
+        waitingMidis: currentWaitingMidis,
         loopRange: currentLoop,
       } = propsRef.current;
 
@@ -365,7 +412,6 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
 
       const geomMap = getKeyboardGeometry(currentLayout);
       const strikeY = height - 4;
-      // 2.6 seconds of vertical lookahead gives comfortable sight-reading on Android landscape
       const lookaheadMs = 2600;
       const pxPerMs = (strikeY - 12) / lookaheadMs;
 
@@ -424,7 +470,6 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
           ctx.lineTo(x, strikeY);
           ctx.stroke();
 
-          // Subtle octave badge near top
           ctx.fillStyle = isMiddleC ? 'rgba(34, 211, 238, 0.55)' : 'rgba(148, 163, 184, 0.34)';
           ctx.font = '600 9px var(--font-space-grotesk), system-ui, sans-serif';
           ctx.textAlign = 'left';
@@ -439,7 +484,23 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
         }
       }
 
-      // 3. Active Key Column Light Beams (from pressed/mic-detected keys)
+      // 2.5 Explorer Mode Waiting Key Beacons (serene cyan guide column pulsing at strike line)
+      if (currentWaitingMidis && currentWaitingMidis.size > 0) {
+        const pulse = 0.22 + 0.14 * Math.sin(frameTs * 0.006);
+        currentWaitingMidis.forEach((midi) => {
+          const k = geomMap.byMidi.get(midi);
+          if (!k) return;
+          const x = k.xLeftRatio * width;
+          const w = k.widthRatio * width;
+          const waitGrad = ctx.createLinearGradient(0, strikeY, 0, strikeY - height * 0.55);
+          waitGrad.addColorStop(0, `rgba(34, 211, 238, ${(pulse + 0.18).toFixed(2)})`);
+          waitGrad.addColorStop(1, 'rgba(34, 211, 238, 0)');
+          ctx.fillStyle = waitGrad;
+          ctx.fillRect(x, strikeY - height * 0.55, w, height * 0.55);
+        });
+      }
+
+      // 3. Active Key Column Light Beams (from pressed/mic/midi-detected keys)
       if (activeMidis && activeMidis.size > 0) {
         activeMidis.forEach((midi) => {
           const k = geomMap.byMidi.get(midi);
@@ -480,14 +541,13 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
           ctx.lineTo(width - 8, y);
           ctx.stroke();
 
-          // Measure number tag on left margin
           ctx.fillStyle = isLoopEdge ? 'rgba(34, 211, 238, 0.9)' : 'rgba(148, 163, 184, 0.42)';
           ctx.font = '600 9px var(--font-jetbrains-mono), monospace';
           ctx.textAlign = 'left';
           ctx.fillText(`M${m.number}`, 10, y - 3);
         }
 
-        // 5. Subtle Ghost Backing Notes (auto-accompaniment guide, clearly muted)
+        // 5. Subtle Ghost Backing Notes
         for (const note of currentSong.backingNotes) {
           const noteEnd = note.startTimeMs + note.durationMs;
           if (noteEnd < nowMs - 250 || note.startTimeMs > nowMs + lookaheadMs + 200) continue;
@@ -536,8 +596,12 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
           const isHit = judgment === 'PERFECT' || judgment === 'GOOD' || judgment === 'OK';
           const isSustainingAtStrike =
             isHit && note.startTimeMs <= nowMs && noteEnd >= nowMs;
+          const isWaitingHere =
+            Boolean(currentWaitingMidis?.has(note.midiNote)) &&
+            !isHit &&
+            !isMissed &&
+            Math.abs(note.startTimeMs - nowMs) <= 120;
 
-          // Emit continuous electric sparks while sustaining a hit note!
           if (isSustainingAtStrike && shouldEmitSustain && particles.length < MAX_PARTICLES) {
             const cx = k.xCenterRatio * width;
             const colW = k.widthRatio * width;
@@ -567,7 +631,6 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
           drawRoundedRect(ctx, x, clampedTop, w, barH, radius);
 
           if (isMissed) {
-            // Non-punitive calm dimming (never harsh red!)
             ctx.fillStyle = 'rgba(148, 163, 184, 0.22)';
             ctx.fill();
             ctx.strokeStyle = 'rgba(148, 163, 184, 0.3)';
@@ -603,30 +666,35 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
               }
             }
 
-            if (isArcade && (note.isStarPhrase || isSustainingAtStrike)) {
-              ctx.shadowColor = note.isStarPhrase
-                ? 'rgba(251, 191, 36, 0.85)'
-                : isOverdrive
-                  ? 'rgba(251, 191, 36, 0.75)'
-                  : note.hand === 'right'
-                    ? 'rgba(34, 211, 238, 0.65)'
-                    : 'rgba(167, 139, 250, 0.65)';
-              ctx.shadowBlur = note.isStarPhrase ? 12 : 10;
+            if ((isArcade && (note.isStarPhrase || isSustainingAtStrike)) || isWaitingHere) {
+              ctx.shadowColor = isWaitingHere
+                ? 'rgba(34, 211, 238, 0.95)'
+                : note.isStarPhrase
+                  ? 'rgba(251, 191, 36, 0.85)'
+                  : isOverdrive
+                    ? 'rgba(251, 191, 36, 0.75)'
+                    : note.hand === 'right'
+                      ? 'rgba(34, 211, 238, 0.65)'
+                      : 'rgba(167, 139, 250, 0.65)';
+              ctx.shadowBlur = isWaitingHere ? 16 : note.isStarPhrase ? 12 : 10;
             }
 
             ctx.fillStyle = grad;
             ctx.fill();
             ctx.shadowBlur = 0;
 
-            // Glossy inner top highlight
             if (barH > 10 && w > 6) {
               drawRoundedRect(ctx, x + 1.5, clampedTop + 1.5, w - 3, Math.min(6, barH * 0.25), 3);
               ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
               ctx.fill();
             }
 
-            // Star Phrase golden shimmering border + star icon
-            if (note.isStarPhrase) {
+            if (isWaitingHere) {
+              drawRoundedRect(ctx, x, clampedTop, w, barH, radius);
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = 2.4;
+              ctx.stroke();
+            } else if (note.isStarPhrase) {
               const pulse = 0.7 + 0.3 * Math.sin(frameTs * 0.009);
               drawRoundedRect(ctx, x, clampedTop, w, barH, radius);
               ctx.strokeStyle = `rgba(253, 224, 71, ${pulse.toFixed(2)})`;
@@ -649,10 +717,16 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
               ctx.stroke();
             }
 
-            // Note Name Label inside bar when space permits
-            if (barH >= 20 && w >= 13) {
+            // Gradual Sight-Reading Aid (Phase 3): 'all' | 'ledger-only' | 'off'
+            const showLabel =
+              currentReadingAid === 'all' ||
+              (currentReadingAid === 'ledger-only' &&
+                isLedgerLineMidi(note.midiNote, note.hand));
+
+            if (showLabel && barH >= 20 && w >= 13) {
               const label = midiToNoteName(note.midiNote, currentNotation, false);
-              ctx.fillStyle = '#04111c';
+              ctx.fillStyle =
+                currentReadingAid === 'ledger-only' ? '#02131d' : '#04111c';
               ctx.font = `700 ${w >= 20 ? 10 : 8.5}px var(--font-space-grotesk), system-ui, sans-serif`;
               ctx.textAlign = 'center';
               ctx.textBaseline = 'bottom';
@@ -762,7 +836,7 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
         ctx.restore();
       }
 
-      // 11. Floating Hit Callouts ("PERFECT!", "GOOD!")
+      // 11. Floating Hit Callouts ("PERFECT!", "GOOD!", "EXPRESSIVO! ✨")
       if (isArcade && callouts.length > 0) {
         for (let i = callouts.length - 1; i >= 0; i--) {
           const c = callouts[i];
@@ -804,7 +878,6 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
       ctx.fillRect(0, 0, railW, strikeY);
       ctx.fillRect(width - railW, 0, railW, strikeY);
 
-      // Animated Overdrive Electric Energy Pulse traveling along both rails!
       if (isArcade && isOverdrive) {
         const phase = (frameTs * 0.22) % Math.max(120, height);
         const pulseH = 75;
@@ -834,6 +907,8 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
     };
   }, [currentTimeMsRef, activeMidisRef, scoreStateRef, feedbackQueueRef, evaluatedJudgmentsRef]);
 
+  const isWaiting = practiceMode === 'explorer' && Boolean(waitingMidis && waitingMidis.size > 0);
+
   return (
     <div
       ref={containerRef}
@@ -841,8 +916,38 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
     >
       <canvas ref={canvasRef} className="block w-full h-full" />
 
+      {/* Concert Replay Mode Banner (Phase 4) */}
+      {isReplaying && (
+        <div className="absolute top-3 right-3 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full bg-gradient-to-r from-violet-600/90 via-indigo-600/90 to-cyan-600/90 border border-cyan-300/60 shadow-[0_0_24px_rgba(34,211,238,0.45)] backdrop-blur-md">
+          <Film className="w-3.5 h-3.5 text-amber-200 animate-pulse" />
+          <span className="font-display font-extrabold text-[11px] sm:text-xs tracking-wider uppercase text-white">
+            🎬 REPLAY DO CONCERTO
+          </span>
+          {onStopReplay && (
+            <button
+              type="button"
+              onClick={onStopReplay}
+              className="ml-1 flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-950/60 hover:bg-slate-950/85 text-cyan-100 text-[10px] font-display font-bold transition cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+              Encerrar Replay
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Explorer Wait Mode Calm Prompt (Phase 3) */}
+      {isWaiting && !isReplaying && (
+        <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#091529]/90 border border-cyan-400/60 text-cyan-100 shadow-[0_0_22px_rgba(34,211,238,0.3)] backdrop-blur-md">
+          <Compass className="w-3.5 h-3.5 text-cyan-300 animate-pulse" />
+          <span className="font-display font-semibold text-xs">
+            Explorador: Toque as teclas iluminadas
+          </span>
+        </div>
+      )}
+
       {/* Milestone Callout Banner (Guitar Hero Streak / Overdrive / Full Combo) */}
-      {milestoneBanner && (
+      {milestoneBanner && !isWaiting && (
         <div
           key={milestoneBanner}
           className={`pointer-events-none absolute top-3 left-1/2 z-20 animate-milestone-pop px-4 py-1.5 rounded-full border backdrop-blur-md font-display font-bold tracking-wider uppercase text-xs sm:text-sm shadow-2xl ${
@@ -865,7 +970,7 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
               </span>
             </div>
             <span className="font-display text-xs uppercase tracking-[0.22em] text-cyan-200/90 bg-[#060913]/75 px-3 py-0.5 rounded-full border border-cyan-400/30">
-              Prepare-se...
+              {isReplaying ? 'Iniciando Replay...' : 'Prepare-se...'}
             </span>
           </div>
         </div>

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { SongDocument } from '@/types/music';
+import { PracticePlayMode, ReadingAidMode, SongDocument } from '@/types/music';
 import { LoopRange } from './WaterfallHighway';
 
 export interface SheetMusicViewProps {
@@ -11,6 +11,8 @@ export interface SheetMusicViewProps {
   compact?: boolean;
   fullHeight?: boolean;
   loopRange: LoopRange | null;
+  readingAidMode?: ReadingAidMode;
+  practiceMode?: PracticePlayMode;
   isOverdriveActive?: boolean;
 }
 
@@ -27,6 +29,8 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
   compact = false,
   fullHeight = false,
   loopRange,
+  readingAidMode = 'all',
+  practiceMode = 'performance',
   isOverdriveActive = false,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -78,12 +82,10 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
         osmd.Zoom = compact ? 0.68 : fullHeight ? 0.96 : 0.8;
         osmd.render();
 
-        // Extract exact horizontal measure pixel positions from OSMD's graphic tree
         const extracted: MeasureXRange[] = [];
         try {
           const svgEl = mountEl.querySelector('svg');
           const svgWidth = svgEl ? svgEl.getBoundingClientRect().width : mountEl.scrollWidth;
-          // OSMD units are 10px per staff unit * zoom
           const unitToPx = 10 * osmd.Zoom;
           const measureList = osmd.GraphicSheet?.MeasureList;
 
@@ -103,7 +105,6 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
             }
           }
 
-          // Fallback proportional layout if OSMD internal coordinates were empty
           if (extracted.length === 0 && song.measures.length > 0 && svgWidth > 0) {
             const leadPad = Math.min(72, svgWidth * 0.05);
             const usable = Math.max(100, svgWidth - leadPad);
@@ -152,7 +153,6 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
       const nowMs = Math.max(0, currentTimeMsRef.current ?? 0);
 
       if (scrollEl && song.measures.length > 0) {
-        // Locate current measure + fractional beat progress inside it
         let activeIdx = 0;
         for (let i = 0; i < song.measures.length; i++) {
           if (nowMs >= song.measures[i].startTimeMs) {
@@ -196,7 +196,6 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
           bandEl.style.width = `${bandW.toFixed(1)}px`;
         }
 
-        // Smoothly keep playhead near ~28% from the left edge when playing
         if (isPlaying || nowMs === 0) {
           const viewportW = scrollEl.clientWidth;
           const targetScrollLeft = Math.max(0, cursorX - viewportW * 0.28);
@@ -214,6 +213,13 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [song, currentTimeMsRef, isPlaying]);
 
+  const readingAidLabel =
+    readingAidMode === 'ledger-only'
+      ? 'Dicas: Suplementares'
+      : readingAidMode === 'off'
+        ? 'Leitura Pura'
+        : null;
+
   return (
     <div
       className={`relative w-full h-full flex flex-col bg-[#080d1b] border-b transition-colors duration-300 overflow-hidden ${
@@ -222,7 +228,7 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
     >
       {/* Subtle Top Overlay Info Bar */}
       <div className="pointer-events-none absolute top-1.5 left-2.5 right-2.5 z-20 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 flex-wrap">
           <span
             ref={measureBadgeRef}
             className="font-mono-num text-[10px] sm:text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#060913]/85 border border-cyan-500/30 text-cyan-200 shadow"
@@ -232,6 +238,16 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
           {loopRange && (
             <span className="font-display text-[10px] font-semibold px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/50 text-cyan-100">
               Loop M{loopRange.startMeasure}–M{loopRange.endMeasure}
+            </span>
+          )}
+          {practiceMode === 'explorer' && (
+            <span className="font-display text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-100">
+              🧭 Explorador
+            </span>
+          )}
+          {readingAidLabel && (
+            <span className="hidden md:inline-flex font-display text-[10px] font-semibold px-2 py-0.5 rounded-full bg-violet-500/15 border border-violet-400/40 text-violet-200">
+              {readingAidLabel}
             </span>
           )}
         </div>

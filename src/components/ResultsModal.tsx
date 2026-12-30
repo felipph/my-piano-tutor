@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import {
   Award,
+  Film,
   Flame,
   Library,
   Repeat,
@@ -20,61 +21,11 @@ import {
 } from '@/types/music';
 import { LoopRange } from './WaterfallHighway';
 
-const STORAGE_KEY = 'mpt_personal_bests_v1';
-
 export interface SavedPersonalBest {
   score: number;
   rank: PerformanceRank;
   accuracyPercent: number;
   maxStreak: number;
-  updatedAt: string;
-}
-
-export function getPersonalBestKey(songId: string, level: DifficultyLevel): string {
-  return `${songId}::L${level}`;
-}
-
-export function loadAllPersonalBests(): Record<string, SavedPersonalBest> {
-  if (typeof window === 'undefined') return {};
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return {};
-    return JSON.parse(raw) as Record<string, SavedPersonalBest>;
-  } catch {
-    return {};
-  }
-}
-
-function savePersonalBestIfHigher(
-  songId: string,
-  level: DifficultyLevel,
-  state: GameScoreState,
-): { best: SavedPersonalBest; isNewBest: boolean } {
-  const all = loadAllPersonalBests();
-  const key = getPersonalBestKey(songId, level);
-  const existing = all[key];
-
-  const isNewBest = !existing || state.score > existing.score;
-  const record: SavedPersonalBest = isNewBest
-    ? {
-        score: state.score,
-        rank: state.rank,
-        accuracyPercent: state.accuracyPercent,
-        maxStreak: state.maxStreak,
-        updatedAt: new Date().toISOString(),
-      }
-    : existing;
-
-  if (isNewBest && typeof window !== 'undefined') {
-    try {
-      all[key] = record;
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(all));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }
-
-  return { best: record, isNewBest };
 }
 
 function getRankVisuals(rank: PerformanceRank) {
@@ -122,6 +73,10 @@ export interface ResultsModalProps {
   song: SongDocument | null;
   level: DifficultyLevel;
   scoreState: GameScoreState;
+  personalBest: SavedPersonalBest | null;
+  isNewBest: boolean;
+  hasReplay?: boolean;
+  onWatchReplay?: () => void;
   onReplay: () => void;
   onPracticeLoop: (range: LoopRange) => void;
   onOpenSongDrawer: () => void;
@@ -133,26 +88,15 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
   song,
   level,
   scoreState,
+  personalBest,
+  isNewBest,
+  hasReplay = false,
+  onWatchReplay,
   onReplay,
   onPracticeLoop,
   onOpenSongDrawer,
   onClose,
 }) => {
-  const [personalBest, setPersonalBest] = useState<SavedPersonalBest | null>(null);
-  const [isNewBest, setIsNewBest] = useState(false);
-
-  useEffect(() => {
-    if (!open || !song) return;
-    const { best, isNewBest: freshBest } = savePersonalBestIfHigher(
-      song.id,
-      level,
-      scoreState,
-    );
-    setPersonalBest(best);
-    setIsNewBest(freshBest);
-  }, [open, song, level, scoreState]);
-
-  // Build ordered measure list with stats and identify the toughest 4-measure window
   const { measureRows, toughestLoop } = useMemo(() => {
     if (!song) {
       return { measureRows: [] as MeasurePerformance[], toughestLoop: null as LoopRange | null };
@@ -206,6 +150,7 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
 
   const rankVis = getRankVisuals(scoreState.rank);
   const totalMeasures = song.measures.length;
+  const expressiveHits = scoreState.expressiveHits ?? 0;
 
   const handleClickMeasure = (measureNumber: number) => {
     const windowSize = Math.min(4, totalMeasures);
@@ -222,10 +167,8 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
       aria-label="Resultado da Performance"
     >
       <div className="relative w-full max-w-3xl rounded-2xl bg-gradient-to-b from-[#0d152b] to-[#070b17] border border-slate-700/80 shadow-[0_24px_80px_rgba(0,0,0,0.85)] overflow-hidden my-auto">
-        {/* Top Ambient Accent Strip */}
         <div className="h-1.5 w-full bg-gradient-to-r from-emerald-400 via-cyan-400 to-amber-400" />
 
-        {/* Close Button */}
         <button
           type="button"
           onClick={onClose}
@@ -238,7 +181,6 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
         <div className="p-4 sm:p-6 space-y-4 sm:space-y-5 max-h-[90dvh] overflow-y-auto studio-scroll">
           {/* Header + Rank Emblem */}
           <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-6">
-            {/* Animated Giant Rank Emblem */}
             <div
               className={`animate-rank-burst relative w-24 h-24 sm:w-28 sm:h-28 rounded-2xl border-2 bg-[#080e1f] flex flex-col items-center justify-center shrink-0 ${rankVis.glow}`}
             >
@@ -252,7 +194,6 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
               </span>
             </div>
 
-            {/* Song & Celebration Copy */}
             <div className="flex-1 text-center sm:text-left space-y-1.5">
               <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
                 <span className="px-2.5 py-0.5 rounded-full bg-slate-800/90 border border-slate-700 text-[11px] font-display font-semibold text-cyan-200">
@@ -262,6 +203,11 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/60 text-amber-200 text-[11px] font-display font-bold animate-pulse">
                     <Sparkles className="w-3 h-3" />
                     NOVO RECORDE PESSOAL!
+                  </span>
+                )}
+                {expressiveHits > 0 && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-violet-500/20 border border-violet-300/50 text-violet-100 text-[11px] font-display font-semibold">
+                    ✨ {expressiveHits} Expressivas MIDI
                   </span>
                 )}
               </div>
@@ -287,7 +233,7 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
               </div>
               {personalBest && (
                 <div className="text-[10px] text-slate-400 font-mono-num mt-0.5">
-                  Recorde: {personalBest.score.toLocaleString('pt-BR')}
+                  Recorde: {personalBest.score.toLocaleString('pt-BR')} ({personalBest.rank})
                 </div>
               )}
             </div>
@@ -317,7 +263,6 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
               <div className="text-[10px] text-slate-400 mt-0.5">notas seguidas</div>
             </div>
 
-            {/* Judgment Breakdown (non-punitive neutral color for MISS) */}
             <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-2.5 flex flex-col justify-center gap-1 text-[11px] font-mono-num">
               <div className="flex items-center justify-between">
                 <span className="text-cyan-300 font-semibold">PERFECT</span>
@@ -338,7 +283,7 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
             </div>
           </div>
 
-          {/* Mapa Térmico dos Compassos (Interactive Measure Heatmap -> A-B Loop) */}
+          {/* Mapa Térmico dos Compassos */}
           <div className="rounded-xl bg-[#090f20] border border-slate-800 p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -404,6 +349,17 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
           {/* Action Buttons */}
           <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
             <div className="flex flex-wrap items-center gap-2">
+              {hasReplay && onWatchReplay && (
+                <button
+                  type="button"
+                  onClick={onWatchReplay}
+                  className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 via-yellow-300 to-cyan-300 hover:from-amber-300 hover:to-cyan-200 text-slate-950 font-display font-extrabold text-xs sm:text-sm shadow-[0_0_24px_rgba(251,191,36,0.38)] transition cursor-pointer"
+                >
+                  <Film className="w-4 h-4" />
+                  <span>▶ Assistir Meu Replay</span>
+                </button>
+              )}
+
               {toughestLoop && (
                 <button
                   type="button"
@@ -412,8 +368,7 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
                 >
                   <Repeat className="w-4 h-4" />
                   <span>
-                    Treinar Trecho Mais Difícil (M{toughestLoop.startMeasure}–M
-                    {toughestLoop.endMeasure})
+                    Treinar Trecho (M{toughestLoop.startMeasure}–M{toughestLoop.endMeasure})
                   </span>
                 </button>
               )}
@@ -421,7 +376,7 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
               <button
                 type="button"
                 onClick={onReplay}
-                className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-display font-bold text-xs sm:text-sm transition cursor-pointer"
+                className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-display font-bold text-xs sm:text-sm transition cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4 text-cyan-300" />
                 <span>Tocar Novamente</span>

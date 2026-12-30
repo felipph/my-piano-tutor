@@ -203,30 +203,30 @@ O roadmap foi dividido em **4 fases incrementais**, garantindo que já no final 
 
 ### Fase 1 — O "Momento Mágico" (MVP Core & Escuta via Microfone)
 *Objetivo: Validar a fluidez visual, a captação pelo microfone com o Roland e o brilho nos olhos dele.*
-- [ ] **Arquitetura Base & `NoteInputAdapter`:** Implementar o barramento de eventos (`NoteEventBus`), `MicInputAdapter` (via `AudioWorklet` + calibração rápida de ruído ambiente/latência) e `VirtualKeyboardAdapter` (para testar no PC sem piano).
-- [ ] **Importador MusicXML + 3 Músicas Semente:** Suporte a `.musicxml`/`.mxl` já pré-carregado com 3 músicas do gosto dele (ex.: *Zelda - Lost Woods*, *Zelda's Lullaby*, + 1 favorita dele).
-- [ ] **Visualizador Híbrido 60fps (Otimizado p/ Android Landscape):** Waterfall de notas caindo + Teclado espelhado de **61 teclas (`C2–C7`)** com toggle `C-D-E` ⇄ `Dó-Ré-Mi` + Partitura sincronizada no topo (OSMD) + *Smart Range Guard* (dobramento automático de notas fora das 5 oitavas) + PWA Fullscreen com *Screen Wake Lock* (tela nunca apaga tocando).
-- [ ] **Motor de Jogo Fluido (Modo Performance):** Contagem inicial clara, rolagem contínua que não trava no erro, cálculo de precisão/combo e tela de pontuação final (`Rank C` a `S+`).
+- [x] **Arquitetura Base & `NoteInputAdapter`:** Implementar o barramento de eventos (`NoteEventBus`), `MicInputAdapter` (via `AudioWorklet` + calibração rápida de ruído ambiente/latência) e `VirtualKeyboardAdapter` (para testar no PC sem piano).
+- [x] **Importador MusicXML + 3 Músicas Semente:** Suporte a `.musicxml`/`.mxl` já pré-carregado com 3 músicas do gosto dele (ex.: *Zelda - Lost Woods*, *Zelda's Lullaby*, + 1 favorita dele).
+- [x] **Visualizador Híbrido 60fps (Otimizado p/ Android Landscape):** Waterfall de notas caindo + Teclado espelhado de **61 teclas (`C2–C7`)** com toggle `C-D-E` ⇄ `Dó-Ré-Mi` + Partitura sincronizada no topo (OSMD) + *Smart Range Guard* (dobramento automático de notas fora das 5 oitavas) + PWA Fullscreen com *Screen Wake Lock* (tela nunca apaga tocando).
+- [x] **Motor de Jogo Fluido (Modo Performance):** Contagem inicial clara, rolagem contínua que não trava no erro, cálculo de precisão/combo e tela de pontuação final (`Rank C` a `S+`).
 
 ### Fase 2 — Identidade, Níveis & Autonomia ("O Portal Musical")
 *Objetivo: Tornar o app o espaço pessoal dele, adaptado ao ritmo de evolução e conforto sensorial.*
-- [ ] **Login com "Melodia Secreta de 6 Notas":** Tela de abertura temática com os 6 cristais sonoros, cadastro/troca da própria melodia secreta e persistência de perfil no banco.
-- [ ] **Gerador Automático dos 4 Níveis:** Extração automática de *Nível 1 (Melodia)*, *Nível 2 (Mão Direita)*, *Nível 3 (Duas Mãos Base)* e *Nível 4 (Mestre)* a partir de qualquer MusicXML, com acompanhamento automático da mão que ele não estiver tocando.
-- [ ] **Biblioteca Pessoal (Upload Drag-and-Drop):** Tela simples para você ou ele arrastarem qualquer arquivo `.mxl` / `.musicxml` / `.mid` baixado do *NinSheetMusic* ou *MuseScore* e gerar instantaneamente os níveis, partitura e waterfall.
-- [ ] **Painel de Conforto Sensorial:** Persistir preferências dele (Modo Visual *Zen* vs *Arcade*, esquema de cores das mãos, volume do metrônomo/acompanhamento, proporção Partitura vs Waterfall).
+- [x] **Login com "Melodia Secreta de 6 Notas":** Tela de abertura temática com os 6 cristais sonoros, cadastro/troca da própria melodia secreta e persistência de perfil no banco.
+- [x] **Gerador Automático dos 4 Níveis:** Extração automática de *Nível 1 (Melodia)*, *Nível 2 (Mão Direita)*, *Nível 3 (Duas Mãos Base)* e *Nível 4 (Mestre)* a partir de qualquer MusicXML, com acompanhamento automático da mão que ele não estiver tocando.
+- [x] **Biblioteca Pessoal (Upload Drag-and-Drop):** Tela simples para você ou ele arrastarem qualquer arquivo `.mxl` / `.musicxml` / `.mid` baixado do *NinSheetMusic* ou *MuseScore* e gerar instantaneamente os níveis, partitura e waterfall.
+- [x] **Painel de Conforto Sensorial:** Persistir preferências dele (Modo Visual *Zen* vs *Arcade*, esquema de cores das mãos, volume do metrônomo/acompanhamento, proporção Partitura vs Waterfall).
 
 ### Fase 3 — Prática Deliberada & Evolução da Leitura de Partitura
 *Objetivo: Ajudá-lo a transformar a leitura parcial de partituras em leitura fluente de forma orgânica.*
-- [ ] **Mapa Térmico de Compassos + Loop de Treino (A–B):** Na tela final (e durante a pausa), clicar em um trecho de compassos para praticar só aquele pedaço em loop com retomada suave.
-- [ ] **Modo Explorador (*Wait Mode* Opcional):** Modo secundário sem cronômetro para quando ele estiver decifrando uma música inédita pela primeira vez (a nota aguarda ele encontrá-la no teclado).
-- [ ] **Ajudas Visuais Graduais na Partitura:** Opção ligável/desligável de mostrar o nome da nota discreto dentro da cabeça da nota apenas nas notas fora da pauta (linhas suplementares, onde quem lê parcialmente mais trava) e ir ocultando conforme ele ganha Rank `A`/`S`.
-- [ ] **Detecção Acústica Polifônica Guiada (*Score-Informed FFT*):** Refinar o `MicInputAdapter` para pontuar acordes cheios com ainda mais precisão usando o espectro esperado da partitura.
+- [x] **Mapa Térmico de Compassos + Loop de Treino (A–B):** Na tela final (e durante a pausa), clicar em um trecho de compassos para praticar só aquele pedaço em loop com retomada suave.
+- [x] **Modo Explorador (*Wait Mode* Opcional):** Modo secundário sem cronômetro para quando ele estiver decifrando uma música inédita pela primeira vez (a nota aguarda ele encontrá-la no teclado).
+- [x] **Ajudas Visuais Graduais na Partitura:** Opção ligável/desligável de mostrar o nome da nota discreto dentro da cabeça da nota apenas nas notas fora da pauta (linhas suplementares, onde quem lê parcialmente mais trava) e ir ocultando conforme ele ganha Rank `A`/`S`.
+- [x] **Detecção Acústica Polifônica Guiada (*Score-Informed FFT*):** Refinar o `MicInputAdapter` para pontuar acordes cheios com ainda mais precisão usando o espectro esperado da partitura.
 
 ### Fase 4 — Conexão Direta Roland (USB/BLE MIDI) & Maestria
 *Objetivo: Latência zero, precisão de estúdio e recursos avançados do teclado semi-profissional.*
-- [ ] **Plug-in `WebMidiAdapter` (USB-MIDI & Bluetooth MIDI):** Conectar direto ao Roland pelo navegador (Chrome/Edge/Android/macOS), destravando leitura polifônica de 10 dedos sem interferência de ruído externo na sala.
-- [ ] **Dinâmica Expressiva (*Forte / Piano*):** Usando a velocidade real das teclas do Roland via MIDI, dar bônus visual quando ele respeitar as dinâmicas (`p`, `mf`, `f`) escritas na partitura!
-- [ ] **Modo "Gravação de Concerto":** Ao bater um recorde `S`, permitir que ele veja/ouça o replay da própria execução no Waterfall para mostrar para a família.
+- [x] **Plug-in `WebMidiAdapter` (USB-MIDI & Bluetooth MIDI):** Conectar direto ao Roland pelo navegador (Chrome/Edge/Android/macOS), destravando leitura polifônica de 10 dedos sem interferência de ruído externo na sala.
+- [x] **Dinâmica Expressiva (*Forte / Piano*):** Usando a velocidade real das teclas do Roland via MIDI, dar bônus visual quando ele respeitar as dinâmicas (`p`, `mf`, `f`) escritas na partitura!
+- [x] **Modo "Gravação de Concerto":** Ao bater um recorde `S`, permitir que ele veja/ouça o replay da própria execução no Waterfall para mostrar para a família.
 
 ---
 

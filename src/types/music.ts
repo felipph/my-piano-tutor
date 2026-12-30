@@ -14,6 +14,78 @@ export type HitJudgment = 'PERFECT' | 'GOOD' | 'OK' | 'MISS';
 
 export type PerformanceRank = 'S+' | 'S' | 'A' | 'B' | 'C';
 
+export type PracticePlayMode = 'performance' | 'explorer';
+
+export type ReadingAidMode = 'off' | 'ledger-only' | 'all';
+
+export type DynamicMarking = 'p' | 'mf' | 'f';
+
+export type PlayerAvatarId =
+  | 'ocarina-hero'
+  | 'electric-maestro'
+  | 'cyber-synth'
+  | 'star-dragon';
+
+export interface MidiDeviceInfo {
+  id: string;
+  name: string;
+  manufacturer: string;
+  transport: 'usb-midi' | 'ble-midi';
+}
+
+export interface SensoryPreferences {
+  notationMode: NoteNotationMode;
+  themeMode: VisualThemeMode;
+  keyboardLayout: KeyboardLayoutMode;
+  readingAidMode: ReadingAidMode;
+  practiceMode: PracticePlayMode;
+  synthMuted: boolean;
+  metronomeEnabled: boolean;
+}
+
+export interface PlayerProfile {
+  id: string;
+  name: string;
+  avatarId: PlayerAvatarId;
+  /** 6 pitch classes (0..11) representing the octave-invariant 6-note Secret Melody */
+  secretMelodyPitchClasses: [number, number, number, number, number, number];
+  fallbackPin?: string;
+  preferences: SensoryPreferences;
+  createdAt: number;
+}
+
+export interface StoredCustomSong {
+  id: string;
+  profileId: string;
+  title: string;
+  subtitle: string;
+  format: 'musicxml' | 'mxl' | 'midi';
+  xmlText: string;
+  addedAt: number;
+}
+
+export interface RecordedNoteFrame {
+  midiNote: number;
+  velocity: number;
+  songTimeMs: number;
+  durationMs: number;
+  hand?: HandTrack;
+}
+
+export interface ConcertReplayRecord {
+  id: string;
+  profileId: string;
+  songId: string;
+  songTitle: string;
+  level: DifficultyLevel;
+  score: number;
+  rank: PerformanceRank;
+  accuracyPercent: number;
+  maxStreak: number;
+  recordedAt: number;
+  frames: RecordedNoteFrame[];
+}
+
 /**
  * Revas KB-330 physical range: 61 keys (5 octaves, C2 = 36 to C7 = 96).
  * Standard 88-key range: A0 = 21 to C8 = 108.
@@ -57,6 +129,7 @@ export interface ScoreNote {
   durationMs: number; // Base tempo (1.0x) duration in ms
   velocity: number; // 0..1
   isStarPhrase: boolean; // Guitar Hero style Star Power phrase note
+  dynamic?: DynamicMarking;
   finger?: number;
 }
 
@@ -105,6 +178,7 @@ export interface HitFeedbackEvent {
   streakAfter: number;
   multiplierAfter: 1 | 2 | 3 | 4 | 6 | 8;
   isOverdriveHit: boolean;
+  expressiveBonus?: boolean;
   timestampMs: number;
 }
 
@@ -134,5 +208,6 @@ export interface GameScoreState {
   rockMeter: number; // 0..100 visual crowd/energy meter (never fails/stops song!)
   milestoneBanner: string | null; // e.g. "25 STREAK — ON FIRE!", "OVERDRIVE 8x!", "FULL COMBO!"
   measureStats: Record<number, MeasurePerformance>;
+  expressiveHits?: number;
   rank: PerformanceRank;
 }

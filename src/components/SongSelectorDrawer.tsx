@@ -1,75 +1,69 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Check,
   Clock,
   Keyboard,
   Music2,
+  Trash2,
   Trophy,
   Upload,
   X,
 } from 'lucide-react';
+import { PersonalBestEntry } from '@/storage/profile-store';
 import {
   DifficultyLevel,
   KeyboardLayoutMode,
   SeedSongMeta,
+  StoredCustomSong,
 } from '@/types/music';
-import {
-  getPersonalBestKey,
-  loadAllPersonalBests,
-  SavedPersonalBest,
-} from './ResultsModal';
-
-export interface CustomUploadedSong {
-  id: string;
-  title: string;
-  subtitle: string;
-  xmlText: string;
-}
 
 export interface SongSelectorDrawerProps {
   open: boolean;
   seedSongs: SeedSongMeta[];
-  customSongs: CustomUploadedSong[];
+  customSongs: StoredCustomSong[];
+  personalBests: Record<string, PersonalBestEntry>;
   activeSongId: string;
   activeLevel: DifficultyLevel;
   keyboardLayout: KeyboardLayoutMode;
   onSelectSeedSong: (meta: SeedSongMeta) => void;
-  onSelectCustomSong: (song: CustomUploadedSong) => void;
-  onUploadMusicXml: (file: File) => void;
+  onSelectCustomSong: (song: StoredCustomSong) => void;
+  onDeleteCustomSong: (songId: string) => void;
+  onUploadSongFile: (file: File) => void;
   onChangeKeyboardLayout: (layout: KeyboardLayoutMode) => void;
   onClose: () => void;
 }
+
+const FORMAT_BADGE: Record<StoredCustomSong['format'], string> = {
+  musicxml: 'XML',
+  mxl: 'MXL',
+  midi: 'MIDI',
+};
 
 export const SongSelectorDrawer: React.FC<SongSelectorDrawerProps> = ({
   open,
   seedSongs,
   customSongs,
+  personalBests,
   activeSongId,
   activeLevel,
   keyboardLayout,
   onSelectSeedSong,
   onSelectCustomSong,
-  onUploadMusicXml,
+  onDeleteCustomSong,
+  onUploadSongFile,
   onChangeKeyboardLayout,
   onClose,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [bests, setBests] = useState<Record<string, SavedPersonalBest>>({});
   const [isDragging, setIsDragging] = useState(false);
-
-  useEffect(() => {
-    if (open) {
-      setBests(loadAllPersonalBests());
-    }
-  }, [open]);
 
   if (!open) return null;
 
   const handleFile = (file?: File | null) => {
     if (!file) return;
-    onUploadMusicXml(file);
+    onUploadSongFile(file);
     onClose();
   };
 
@@ -79,6 +73,8 @@ export const SongSelectorDrawer: React.FC<SongSelectorDrawerProps> = ({
     const file = e.dataTransfer.files?.[0];
     if (file) handleFile(file);
   };
+
+  const getBestFor = (songId: string) => personalBests[`${songId}:L${activeLevel}`];
 
   return (
     <div className="fixed inset-0 z-50 flex">
@@ -130,7 +126,7 @@ export const SongSelectorDrawer: React.FC<SongSelectorDrawerProps> = ({
             <div className="space-y-2">
               {seedSongs.map((meta) => {
                 const isSelected = meta.id === activeSongId;
-                const best = bests[getPersonalBestKey(meta.id, activeLevel)];
+                const best = getBestFor(meta.id);
 
                 return (
                   <button
@@ -146,7 +142,6 @@ export const SongSelectorDrawer: React.FC<SongSelectorDrawerProps> = ({
                         : 'bg-slate-900/70 hover:bg-slate-800/70 border-slate-800'
                     }`}
                   >
-                    {/* Left Accent Stripe */}
                     <span
                       className="absolute left-0 top-0 bottom-0 w-1"
                       style={{ backgroundColor: meta.accentColor || '#22d3ee' }}
@@ -175,8 +170,8 @@ export const SongSelectorDrawer: React.FC<SongSelectorDrawerProps> = ({
                           </span>
                           <span>{meta.timeSignatureLabel}</span>
                           {best && (
-                            <span className="flex items-center gap-1 text-amber-300 font-semibold">
-                              <Trophy className="w-3 h-3" />
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-400/15 border border-amber-300/40 text-amber-200 font-bold">
+                              <Trophy className="w-2.5 h-2.5" />
                               {best.rank} · {best.score.toLocaleString('pt-BR')}
                             </span>
                           )}
@@ -195,56 +190,83 @@ export const SongSelectorDrawer: React.FC<SongSelectorDrawerProps> = ({
             </div>
           </section>
 
-          {/* Custom Uploaded Songs */}
+          {/* Persistent Custom Library (.musicxml / .mxl / .mid) */}
           {customSongs.length > 0 && (
             <section className="space-y-2">
               <h3 className="font-display text-[11px] font-bold uppercase tracking-widest text-slate-400">
-                Suas Partituras Importadas
+                Sua Biblioteca Salva ({customSongs.length})
               </h3>
               <div className="space-y-2">
                 {customSongs.map((item) => {
                   const isSelected = item.id === activeSongId;
+                  const best = getBestFor(item.id);
                   return (
-                    <button
+                    <div
                       key={item.id}
-                      type="button"
-                      onClick={() => {
-                        onSelectCustomSong(item);
-                        onClose();
-                      }}
-                      className={`w-full text-left rounded-xl p-3 border transition cursor-pointer flex items-center justify-between gap-2 ${
+                      className={`rounded-xl border transition flex items-center justify-between gap-2 p-2.5 ${
                         isSelected
                           ? 'bg-slate-800/90 border-emerald-400/70'
                           : 'bg-slate-900/70 hover:bg-slate-800/70 border-slate-800'
                       }`}
                     >
-                      <div className="min-w-0">
-                        <div className="font-display font-bold text-sm text-white truncate">
-                          {item.title}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectCustomSong(item);
+                          onClose();
+                        }}
+                        className="flex-1 min-w-0 text-left cursor-pointer"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/40 text-violet-200 font-mono-num text-[9px] font-bold">
+                            {FORMAT_BADGE[item.format]}
+                          </span>
+                          <span className="font-display font-bold text-sm text-white truncate">
+                            {item.title}
+                          </span>
                         </div>
-                        <div className="text-[11px] text-slate-400 truncate">
-                          {item.subtitle}
+                        <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-400 truncate">
+                          <span className="truncate">{item.subtitle}</span>
+                          {best && (
+                            <span className="inline-flex items-center gap-1 text-amber-300 font-mono-num text-[10px] font-semibold shrink-0">
+                              <Trophy className="w-2.5 h-2.5" />
+                              {best.rank} · {best.score.toLocaleString('pt-BR')}
+                            </span>
+                          )}
                         </div>
+                      </button>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {isSelected && <Check className="w-4 h-4 text-emerald-300" />}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteCustomSong(item.id);
+                          }}
+                          title="Remover música da biblioteca"
+                          aria-label={`Remover ${item.title}`}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-amber-200 hover:bg-slate-800 transition cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
-                      {isSelected && (
-                        <Check className="w-4 h-4 text-emerald-300 shrink-0" />
-                      )}
-                    </button>
+                    </div>
                   );
                 })}
               </div>
             </section>
           )}
 
-          {/* Drag & Drop / Upload Local MusicXML */}
+          {/* Drag & Drop / Upload Universal Song File (.musicxml / .xml / .mxl / .mid / .midi) */}
           <section className="space-y-2">
             <h3 className="font-display text-[11px] font-bold uppercase tracking-widest text-slate-400">
-              Importar MusicXML Local
+              Importar Partitura ou MIDI
             </h3>
             <input
               ref={fileInputRef}
               type="file"
-              accept=".musicxml,.xml"
+              accept=".musicxml,.xml,.mxl,.mid,.midi"
               className="hidden"
               onChange={(e) => {
                 handleFile(e.target.files?.[0]);
@@ -267,16 +289,17 @@ export const SongSelectorDrawer: React.FC<SongSelectorDrawerProps> = ({
             >
               <Upload className="w-5 h-5 text-cyan-400 mx-auto mb-1.5" />
               <p className="font-display text-xs font-semibold text-slate-200">
-                Clique ou arraste um arquivo <span className="text-cyan-300">.musicxml</span> /{' '}
-                <span className="text-cyan-300">.xml</span>
+                Clique ou arraste <span className="text-cyan-300">.musicxml</span>,{' '}
+                <span className="text-cyan-300">.mxl</span> ou{' '}
+                <span className="text-emerald-300">.mid</span>
               </p>
               <p className="text-[11px] text-slate-400 mt-1">
-                Compatível com partituras do NinSheetMusic e MuseScore Studio (os 4 níveis são gerados na hora!).
+                Salvo automaticamente na biblioteca do perfil! Compatível com NinSheetMusic, MuseScore e BitMidi.
               </p>
             </div>
           </section>
 
-          {/* Keyboard Layout Selector (Revas KB-330 61-key vs 88-key) */}
+          {/* Keyboard Layout Selector */}
           <section className="space-y-2 pt-2 border-t border-slate-800">
             <div className="flex items-center gap-1.5 font-display text-[11px] font-bold uppercase tracking-widest text-slate-400">
               <Keyboard className="w-3.5 h-3.5 text-cyan-400" />
