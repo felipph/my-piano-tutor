@@ -1353,6 +1353,7 @@ export default function PianoTutorStagePage() {
         onRestart={handleRestart}
         onActivateOverdrive={handleActivateOverdrive}
         onToggleMic={handleToggleMic}
+        onToggleTheme={handleToggleTheme}
         onChangeLevel={(lvl) => setLevel(lvl)}
       />
 
@@ -1505,6 +1506,7 @@ export default function PianoTutorStagePage() {
         open={showResults}
         song={song}
         level={level}
+        themeMode={themeMode}
         scoreState={scoreState}
         personalBest={latestResultBest}
         isNewBest={latestIsNewBest}

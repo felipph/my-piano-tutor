@@ -14,6 +14,7 @@ import {
   SongDocument,
   VisualThemeMode,
 } from '@/types/music';
+import { FireworksSystem, type FireworkPalette } from './fireworks-fx';
 import { getKeyboardGeometry } from './Keyboard61';
 
 interface SparkParticle {
@@ -48,6 +49,16 @@ interface FloatingCallout {
 }
 
 interface StrikeRing {
+  x: number;
+  y: number;
+  radius: number;
+  maxRadius: number;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
+interface ShockwaveArc {
   x: number;
   y: number;
   radius: number;
@@ -198,6 +209,17 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
+  const starNoteIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const next = new Set<string>();
+    if (song) {
+      for (const n of song.playableNotes) {
+        if (n.isStarPhrase) next.add(n.id);
+      }
+    }
+    starNoteIdsRef.current = next;
+  }, [song]);
+
   // Keep latest reactive props in a ref so the rAF loop stays single-instance & 60fps
   const propsRef = useRef({
     song,
@@ -255,11 +277,15 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
     const flares: ColumnFlare[] = [];
     const callouts: FloatingCallout[] = [];
     const rings: StrikeRing[] = [];
-    const MAX_PARTICLES = 260;
+    const shockwaves: ShockwaveArc[] = [];
+    const fireworks = new FireworksSystem(420);
+    const MAX_PARTICLES = 280;
 
     let rafId = 0;
     let lastFrameTs = performance.now();
     let sustainSparkTimer = 0;
+    let wasOverdrive = false;
+    let overdriveFireworkTimer = 0;
 
     const spawnHitEffects = (event: HitFeedbackEvent, strikeY: number) => {
       // Zero punitive feedback on MISS!
@@ -301,17 +327,35 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
         return;
       }
 
-      // Arcade mode: Guitar Hero hit flames, sparks, strike ring, and callout!
+      // Arcade mode: Guitar Hero hit flames, sparks, shockwaves, fireworks, strike ring, and callout!
       const isPerfect = event.judgment === 'PERFECT';
       const isGood = event.judgment === 'GOOD';
+      const isStarPhrase = starNoteIdsRef.current.has(event.noteId);
+      const fwPalette: FireworkPalette =
+        isOverdrive || isExpressive || isStarPhrase
+          ? 'gold-overdrive'
+          : event.hand === 'left'
+            ? 'violet-gold'
+            : 'emerald-cyan';
+
+      // Mini starburst above struck key on PERFECT (streak >= 5), Star Phrase, or Expressive MIDI hit
+      if ((isPerfect && event.streakAfter >= 5) || isStarPhrase || isExpressive) {
+        const burstY = Math.max(48, strikeY - 58 - Math.random() * 65);
+        fireworks.burstAt(cx, burstY, fwPalette, 18);
+      }
+
+      // Full 2-to-4 rocket Firework Salvo on every 10-note Streak Milestone!
+      if (event.streakAfter > 0 && event.streakAfter % 10 === 0) {
+        fireworks.launchSalvo(event.streakAfter >= 30 ? 4 : 2, width, height, 'rainbow');
+      }
 
       flares.push({
         x: geom.xLeftRatio * width,
         width: colW,
         color: isOverdrive || isExpressive ? '#fbbf24' : baseColor,
-        life: isPerfect || isExpressive ? 0.46 : 0.3,
-        maxLife: isPerfect || isExpressive ? 0.46 : 0.3,
-        intensity: isPerfect || isExpressive ? 0.98 : isGood ? 0.65 : 0.35,
+        life: isPerfect || isExpressive ? 0.48 : 0.3,
+        maxLife: isPerfect || isExpressive ? 0.48 : 0.3,
+        intensity: isPerfect || isExpressive ? 1.0 : isGood ? 0.65 : 0.35,
       });
 
       if (isPerfect || isGood || isExpressive) {
@@ -321,42 +365,55 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
           radius: colW * 0.35,
           maxRadius:
             isPerfect || isExpressive
-              ? Math.max(colW * 2.5, 40)
+              ? Math.max(colW * 2.5, 42)
               : Math.max(colW * 1.7, 26),
           color: isOverdrive || isExpressive ? '#fde047' : baseColor,
-          life: isPerfect || isExpressive ? 0.38 : 0.28,
-          maxLife: isPerfect || isExpressive ? 0.38 : 0.28,
+          life: isPerfect || isExpressive ? 0.4 : 0.28,
+          maxLife: isPerfect || isExpressive ? 0.4 : 0.28,
+        });
+      }
+
+      // Bright upward shockwave arc on PERFECT, Star Phrase, or Expressive hits
+      if (isPerfect || isStarPhrase || isExpressive) {
+        shockwaves.push({
+          x: cx,
+          y: strikeY - 2,
+          radius: Math.max(10, colW * 0.45),
+          maxRadius: Math.max(54, colW * 3.1),
+          color: isOverdrive || isExpressive || isStarPhrase ? '#fde047' : baseColor,
+          life: 0.38,
+          maxLife: 0.38,
         });
       }
 
       const particleCount = isExpressive
-        ? 24
+        ? 26
         : isPerfect
           ? isOverdrive
-            ? 24
-            : 18
+            ? 26
+            : 20
           : isGood
-            ? 11
+            ? 12
             : 4;
 
       for (let i = 0; i < particleCount; i++) {
         if (particles.length >= MAX_PARTICLES) {
           particles.shift();
         }
-        const isFlame = i < Math.ceil(particleCount * 0.45);
-        const angle = -Math.PI / 2 + (Math.random() - 0.5) * (isFlame ? 0.65 : 1.55);
+        const isFlame = i < Math.ceil(particleCount * 0.5);
+        const angle = -Math.PI / 2 + (Math.random() - 0.5) * (isFlame ? 0.58 : 1.55);
         const speed = isFlame
-          ? 90 + Math.random() * 145
-          : 115 + Math.random() * 230;
+          ? 105 + Math.random() * 170
+          : 120 + Math.random() * 240;
 
         particles.push({
           x: cx + (Math.random() - 0.5) * colW * 0.8,
           y: strikeY - 2,
           vx: Math.cos(angle) * speed,
-          vy: Math.sin(angle) * speed - (isPerfect || isExpressive ? 38 : 10),
-          size: isFlame ? 4.5 + Math.random() * 4.5 : 2 + Math.random() * 2.6,
-          life: (isFlame ? 0.38 : 0.54) + Math.random() * 0.22,
-          maxLife: isFlame ? 0.55 : 0.74,
+          vy: Math.sin(angle) * speed - (isPerfect || isExpressive ? 48 : 12),
+          size: isFlame ? 5.2 + Math.random() * 5.2 : 2 + Math.random() * 2.8,
+          life: (isFlame ? 0.42 : 0.56) + Math.random() * 0.22,
+          maxLife: isFlame ? 0.6 : 0.76,
           color:
             i % 3 === 0
               ? '#ffffff'
@@ -427,6 +484,27 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
       const multiplier = scoreState?.effectiveMultiplier ?? 1;
       const isOverdrive = Boolean(scoreState?.isOverdriveActive);
       const palette = getRailPalette(multiplier, isOverdrive);
+
+      // Update FireworksSystem in Arcade mode; clear immediately in Zen mode
+      if (!isArcade) {
+        fireworks.clear();
+        wasOverdrive = false;
+        overdriveFireworkTimer = 0;
+      } else {
+        if (isOverdrive && !wasOverdrive) {
+          fireworks.launchSalvo(5, width, height, 'gold-overdrive');
+          overdriveFireworkTimer = 0;
+        }
+        if (isOverdrive) {
+          overdriveFireworkTimer += dt;
+          if (overdriveFireworkTimer >= 1.4) {
+            overdriveFireworkTimer = 0;
+            fireworks.launchSalvo(1, width, height, 'gold-overdrive');
+          }
+        }
+        wasOverdrive = isOverdrive;
+        fireworks.update(dt);
+      }
 
       ctx.save();
       ctx.scale(dpr, dpr);
@@ -775,7 +853,7 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
       ctx.stroke();
       ctx.restore();
 
-      // 9. Strike Rings (Arcade)
+      // 9. Strike Rings & Upward Shockwave Arcs (Arcade)
       if (isArcade) {
         for (let i = rings.length - 1; i >= 0; i--) {
           const rg = rings[i];
@@ -795,9 +873,29 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
           ctx.stroke();
           ctx.restore();
         }
+
+        for (let i = shockwaves.length - 1; i >= 0; i--) {
+          const sw = shockwaves[i];
+          sw.life -= dt;
+          if (sw.life <= 0) {
+            shockwaves.splice(i, 1);
+            continue;
+          }
+          const progress = 1 - sw.life / sw.maxLife;
+          const r = sw.radius + (sw.maxRadius - sw.radius) * progress;
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalAlpha = (1 - progress) * 0.72;
+          ctx.strokeStyle = sw.color;
+          ctx.lineWidth = 2.8 * (1 - progress * 0.65);
+          ctx.beginPath();
+          ctx.arc(sw.x, sw.y, r, Math.PI * 1.12, Math.PI * 1.88);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
 
-      // 10. Hit Flames & Spark Particles (Arcade)
+      // 10. Twin-Layer Hit Flames & Spark Particles (Arcade)
       if (isArcade && particles.length > 0) {
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
@@ -810,21 +908,21 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
           }
           p.x += p.vx * dt;
           p.y += p.vy * dt;
-          p.vy += (p.isFlame ? -40 : 280) * dt;
+          p.vy += (p.isFlame ? -55 : 280) * dt;
           p.vx *= 0.96;
 
           const ratio = Math.max(0, p.life / p.maxLife);
-          ctx.globalAlpha = ratio * (p.isFlame ? 0.85 : 0.95);
+          ctx.globalAlpha = ratio * (p.isFlame ? 0.88 : 0.95);
 
           if (p.isFlame) {
-            const rad = p.size * (0.5 + ratio * 0.8);
-            const g = ctx.createRadialGradient(p.x, p.y, 0.5, p.x, p.y, rad * 1.8);
+            const rad = p.size * (0.55 + ratio * 0.9);
+            const g = ctx.createRadialGradient(p.x, p.y, 0.5, p.x, p.y, rad * 2.1);
             g.addColorStop(0, '#ffffff');
-            g.addColorStop(0.35, p.color);
+            g.addColorStop(0.32, p.color);
             g.addColorStop(1, 'rgba(0,0,0,0)');
             ctx.fillStyle = g;
             ctx.beginPath();
-            ctx.arc(p.x, p.y, rad * 1.8, 0, Math.PI * 2);
+            ctx.ellipse(p.x, p.y, rad * 1.5, rad * 2.3, 0, 0, Math.PI * 2);
             ctx.fill();
           } else {
             ctx.fillStyle = p.color;
@@ -834,6 +932,11 @@ export const WaterfallHighway: React.FC<WaterfallHighwayProps> = ({
           }
         }
         ctx.restore();
+      }
+
+      // 10.5 Fireworks Concert FX Layer (Arcade only — behind floating callouts!)
+      if (isArcade) {
+        fireworks.draw(ctx);
       }
 
       // 11. Floating Hit Callouts ("PERFECT!", "GOOD!", "EXPRESSIVO! ✨")

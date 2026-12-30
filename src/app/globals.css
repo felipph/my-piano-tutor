@@ -42,10 +42,57 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Dark-studio treatment for OpenSheetMusicDisplay SVG */
+/* Dark-studio treatment for OpenSheetMusicDisplay SVG (native dark palette — no CSS invert!) */
 .osmd-dark-surface svg {
-  filter: invert(0.92) hue-rotate(180deg) contrast(1.08) brightness(1.04);
   display: block;
+}
+
+.osmd-dark-surface svg .sheet-note-active-right path,
+.osmd-dark-surface svg .sheet-note-active-right ellipse,
+.osmd-dark-surface svg .sheet-note-active-right rect {
+  fill: #22d3ee !important;
+  stroke: #34d399 !important;
+  transition: fill 60ms ease, stroke 60ms ease;
+}
+
+.osmd-dark-surface svg .sheet-note-active-right {
+  filter: drop-shadow(0 0 6px rgba(34, 211, 238, 0.95));
+}
+
+.osmd-dark-surface svg .sheet-note-active-left path,
+.osmd-dark-surface svg .sheet-note-active-left ellipse,
+.osmd-dark-surface svg .sheet-note-active-left rect {
+  fill: #c084fc !important;
+  stroke: #fbbf24 !important;
+  transition: fill 60ms ease, stroke 60ms ease;
+}
+
+.osmd-dark-surface svg .sheet-note-active-left {
+  filter: drop-shadow(0 0 6px rgba(192, 132, 252, 0.95));
+}
+
+.osmd-dark-surface svg .sheet-note-active-overdrive path,
+.osmd-dark-surface svg .sheet-note-active-overdrive ellipse,
+.osmd-dark-surface svg .sheet-note-active-overdrive rect {
+  fill: #fde047 !important;
+  stroke: #fbbf24 !important;
+  transition: fill 60ms ease, stroke 60ms ease;
+}
+
+.osmd-dark-surface svg .sheet-note-active-overdrive {
+  filter: drop-shadow(0 0 8px rgba(251, 191, 36, 0.98));
+}
+
+.osmd-dark-surface svg .sheet-note-upcoming-right path,
+.osmd-dark-surface svg .sheet-note-upcoming-right ellipse {
+  fill: #67e8f9 !important;
+  stroke: #67e8f9 !important;
+}
+
+.osmd-dark-surface svg .sheet-note-upcoming-left path,
+.osmd-dark-surface svg .sheet-note-upcoming-left ellipse {
+  fill: #d8b4fe !important;
+  stroke: #d8b4fe !important;
 }
 
 .osmd-dark-surface {

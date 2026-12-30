@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { PracticePlayMode, ReadingAidMode, SongDocument } from '@/types/music';
+import { HandTrack, PracticePlayMode, ReadingAidMode, SongDocument } from '@/types/music';
 import { LoopRange } from './WaterfallHighway';
 
 export interface SheetMusicViewProps {
@@ -28,8 +28,30 @@ interface MeasureTimelineGeometry {
   anchors: MeasureNoteAnchor[];
 }
 
+interface RenderedSheetNote {
+  el: Element;
+  startTimeMs: number;
+  endTimeMs: number;
+  hand: HandTrack;
+  appliedClass: string;
+}
+
+interface OsmdGraphicalNoteLike {
+  sourceNote?: {
+    isRest?: () => boolean;
+    Length?: { RealValue?: number };
+  };
+  getSVGGElement?: () => Element | null | undefined;
+  vfnote?: Array<{ attrs?: { el?: Element | null } }>;
+}
+
+interface OsmdVoiceEntryLike {
+  notes?: OsmdGraphicalNoteLike[];
+}
+
 interface OsmdStaffEntryLike {
   relInMeasureTimestamp?: { RealValue?: number };
+  graphicalVoiceEntries?: OsmdVoiceEntryLike[];
   PositionAndShape?: {
     AbsolutePosition?: { x?: number };
   };
@@ -71,6 +93,30 @@ function interpolateAnchorX(anchors: MeasureNoteAnchor[], frac: number): number 
   return last.xPx;
 }
 
+function normalizeDarkSvgPalette(svgEl: SVGSVGElement | null) {
+  if (!svgEl) return;
+  const darkNodes = svgEl.querySelectorAll(
+    '[stroke="#000000"], [fill="#000000"], [stroke="black"], [fill="black"], [stroke="#000"], [fill="#000"], [stroke="#999999"]',
+  );
+  darkNodes.forEach((node) => {
+    const fill = node.getAttribute('fill');
+    const stroke = node.getAttribute('stroke');
+    if (fill === '#000000' || fill === 'black' || fill === '#000') {
+      node.setAttribute('fill', '#e2e8f0');
+    }
+    if (
+      stroke === '#000000' ||
+      stroke === 'black' ||
+      stroke === '#000' ||
+      stroke === '#999999'
+    ) {
+      const sw = Number(node.getAttribute('stroke-width') ?? '1');
+      // Soft slate for thin staff lines, brighter slate for clefs/stems/barlines
+      node.setAttribute('stroke', sw <= 1.1 ? '#64748b' : '#cbd5e1');
+    }
+  });
+}
+
 export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
   song,
   currentTimeMsRef,
@@ -88,11 +134,14 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
   const highlightBandRef = useRef<HTMLDivElement | null>(null);
   const measureBadgeRef = useRef<HTMLSpanElement | null>(null);
   const measureTimelinesRef = useRef<MeasureTimelineGeometry[]>([]);
+  const renderedNotesRef = useRef<RenderedSheetNote[]>([]);
+  const isOverdriveRef = useRef(isOverdriveActive);
+  isOverdriveRef.current = isOverdriveActive;
 
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Render MusicXML with OpenSheetMusicDisplay and extract exact per-notehead anchors
+  // Render MusicXML with OpenSheetMusicDisplay in native dark mode + extract notehead SVG handles
   useEffect(() => {
     const mountEl = osmdMountRef.current;
     if (!mountEl || !song?.rawMusicXml) return;
@@ -101,6 +150,7 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
     setIsLoading(true);
     setErrorMsg(null);
     measureTimelinesRef.current = [];
+    renderedNotesRef.current = [];
     mountEl.innerHTML = '';
 
     const loadAndRender = async () => {
@@ -123,6 +173,11 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
           drawMeasureNumbers: true,
           drawMeasureNumbersOnlyAtSystemStart: false,
           drawingParameters: 'compacttight',
+          defaultColorMusic: '#e2e8f0',
+          defaultColorNotehead: '#f1f5f9',
+          defaultColorStem: '#cbd5e1',
+          defaultColorRest: '#94a3b8',
+          defaultColorLabel: '#cbd5e1',
         });
 
         await osmd.load(song.rawMusicXml);
@@ -132,7 +187,13 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
         osmd.Zoom = compact ? 0.56 : fullHeight ? 0.96 : 0.78;
         osmd.render();
 
+        // Normalize any hardcoded black strokes/fills VexFlow leaves on staff lines/barlines
+        const svgRoot = mountEl.querySelector('svg');
+        normalizeDarkSvgPalette(svgRoot);
+
         const extracted: MeasureTimelineGeometry[] = [];
+        const collectedNotes: RenderedSheetNote[] = [];
+
         try {
           const mountOffsetLeft = mountEl.offsetLeft || 16;
           const unitToPx = 10 * osmd.Zoom;
@@ -152,6 +213,11 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
               const pos = primaryStaff?.PositionAndShape;
               const measureDurReal =
                 sourceMeasures?.[i]?.Duration?.RealValue || fallbackDurReal;
+              const songMeasure = song.measures[i];
+              const measureStartMs = songMeasure?.startTimeMs ?? 0;
+              const measureDurMs = songMeasure
+                ? Math.max(1, songMeasure.endTimeMs - songMeasure.startTimeMs)
+                : (60000 / Math.max(30, song.bpm)) * (song.timeSignature.beats || 4);
 
               const rawMeasureLeftX = pos
                 ? mountOffsetLeft +
@@ -162,21 +228,62 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
                   ((pos.AbsolutePosition?.x ?? 0) + (pos.BorderRight ?? 0)) * unitToPx
                 : rawMeasureLeftX + 60;
 
-              // Collect notehead / staffEntry X positions across BOTH staves (treble + bass)
+              // Collect notehead / staffEntry X positions & live SVG elements across BOTH staves
               const rawAnchors: MeasureNoteAnchor[] = [];
-              for (const sm of staffMeasures) {
+              for (let staffIdx = 0; staffIdx < staffMeasures.length; staffIdx++) {
+                const sm = staffMeasures[staffIdx];
                 const entries = sm?.staffEntries;
                 if (!entries || entries.length === 0) continue;
+                const hand: HandTrack = staffIdx === 0 ? 'right' : 'left';
+
                 for (const entry of entries) {
                   const relReal = entry?.relInMeasureTimestamp?.RealValue;
                   const absX = entry?.PositionAndShape?.AbsolutePosition?.x;
-                  if (typeof relReal !== 'number' || typeof absX !== 'number') continue;
-                  const frac = Math.min(
-                    0.999,
-                    Math.max(0, relReal / Math.max(0.0001, measureDurReal)),
-                  );
-                  const xPx = mountOffsetLeft + absX * unitToPx;
-                  rawAnchors.push({ frac, xPx });
+                  const frac =
+                    typeof relReal === 'number'
+                      ? Math.min(
+                          0.999,
+                          Math.max(0, relReal / Math.max(0.0001, measureDurReal)),
+                        )
+                      : 0;
+
+                  if (typeof relReal === 'number' && typeof absX === 'number') {
+                    const xPx = mountOffsetLeft + absX * unitToPx;
+                    rawAnchors.push({ frac, xPx });
+                  }
+
+                  // Bind individual SVG notehead elements for real-time keyboard-moment coloring
+                  const voiceEntries = entry?.graphicalVoiceEntries;
+                  if (voiceEntries && voiceEntries.length > 0 && typeof relReal === 'number') {
+                    const noteStartMs = measureStartMs + frac * measureDurMs;
+                    for (const gve of voiceEntries) {
+                      const gNotes = gve?.notes;
+                      if (!gNotes) continue;
+                      for (const gNote of gNotes) {
+                        if (gNote?.sourceNote?.isRest?.()) continue;
+                        const svgEl =
+                          (typeof gNote?.getSVGGElement === 'function'
+                            ? gNote.getSVGGElement()
+                            : null) ??
+                          gNote?.vfnote?.[0]?.attrs?.el ??
+                          null;
+                        if (!svgEl) continue;
+
+                        const noteLenReal = gNote?.sourceNote?.Length?.RealValue ?? 0.25;
+                        const noteDurMs = Math.max(
+                          120,
+                          (noteLenReal / Math.max(0.0001, measureDurReal)) * measureDurMs,
+                        );
+                        collectedNotes.push({
+                          el: svgEl,
+                          startTimeMs: noteStartMs,
+                          endTimeMs: noteStartMs + noteDurMs,
+                          hand,
+                          appliedClass: '',
+                        });
+                      }
+                    }
+                  }
                 }
               }
 
@@ -192,7 +299,6 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
                 }
               }
 
-              // Ensure monotonic X across anchors so playhead glides smoothly forward
               for (let k = 1; k < merged.length; k++) {
                 if (merged[k].xPx < merged[k - 1].xPx) {
                   merged[k].xPx = merged[k - 1].xPx;
@@ -206,10 +312,8 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
 
               if (merged.length > 0) {
                 const firstNoteX = merged[0].xPx;
-                // Add end-of-measure anchor at frac = 1.0
                 merged.push({ frac: 1.0, xPx: endAnchorX });
 
-                // Band begins cleanly at the first notehead (skipping Clef/Brace/TimeSig!)
                 const bandLeftPx = Math.max(0, firstNoteX - 10);
                 const bandWidthPx = Math.max(24, endAnchorX - bandLeftPx);
                 extracted.push({
@@ -219,7 +323,6 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
                   anchors: merged,
                 });
               } else {
-                // Measure with no entries (e.g., empty/whole rest)
                 const safeLeft = Math.max(0, rawMeasureLeftX);
                 const safeWidth = Math.max(24, endAnchorX - safeLeft);
                 extracted.push({
@@ -235,10 +338,8 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
             }
           }
 
-          // Fallback proportional layout if OSMD graphic tree was empty
           if (extracted.length === 0 && song.measures.length > 0) {
-            const svgEl = mountEl.querySelector('svg');
-            const svgWidth = svgEl ? svgEl.getBoundingClientRect().width : mountEl.scrollWidth;
+            const svgWidth = svgRoot ? svgRoot.getBoundingClientRect().width : mountEl.scrollWidth;
             const leadPad = mountOffsetLeft + Math.min(84, svgWidth * 0.08);
             const usable = Math.max(100, svgWidth - leadPad);
             const step = usable / song.measures.length;
@@ -260,6 +361,7 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
         }
 
         measureTimelinesRef.current = extracted;
+        renderedNotesRef.current = collectedNotes;
         setIsLoading(false);
       } catch (err) {
         if (!cancelled) {
@@ -275,9 +377,9 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [song?.id, song?.rawMusicXml, compact, fullHeight, song?.measures, song?.timeSignature]);
+  }, [song?.id, song?.rawMusicXml, compact, fullHeight, song?.measures, song?.timeSignature, song?.bpm]);
 
-  // Smooth horizontal scroll & exact notehead-aligned playhead cursor synced to currentTimeMsRef
+  // Smooth horizontal scroll, notehead playhead cursor & REAL-TIME SVG note coloring
   useEffect(() => {
     if (!song) return;
 
@@ -288,7 +390,9 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
       const scrollEl = scrollContainerRef.current;
       const playheadEl = playheadRef.current;
       const bandEl = highlightBandRef.current;
-      const nowMs = Math.max(0, currentTimeMsRef.current ?? 0);
+      const rawTimeMs = currentTimeMsRef.current ?? 0;
+      const nowMs = Math.max(0, rawTimeMs);
+      const isOverdrive = isOverdriveRef.current;
 
       if (scrollEl && song.measures.length > 0) {
         let activeIdx = 0;
@@ -345,6 +449,50 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
         }
       }
 
+      // Real-time SVG notehead coloring synced to exact keyboard press moment!
+      const notes = renderedNotesRef.current;
+      if (notes.length > 0) {
+        const evalTimeMs = rawTimeMs;
+        for (let i = 0; i < notes.length; i++) {
+          const item = notes[i];
+          const isInitialFirstNote = !isPlaying && evalTimeMs === 0 && item.startTimeMs <= 10;
+          const isActive =
+            isInitialFirstNote ||
+            ((isPlaying || evalTimeMs > 0) &&
+              evalTimeMs >= item.startTimeMs - 45 &&
+              evalTimeMs <= item.endTimeMs + 30);
+          const isUpcoming =
+            !isActive &&
+            isPlaying &&
+            evalTimeMs >= item.startTimeMs - 300 &&
+            evalTimeMs < item.startTimeMs - 45;
+
+          let nextClass = '';
+          if (isActive) {
+            nextClass = isOverdrive
+              ? 'sheet-note-active-overdrive'
+              : item.hand === 'right'
+                ? 'sheet-note-active-right'
+                : 'sheet-note-active-left';
+          } else if (isUpcoming) {
+            nextClass =
+              item.hand === 'right'
+                ? 'sheet-note-upcoming-right'
+                : 'sheet-note-upcoming-left';
+          }
+
+          if (nextClass !== item.appliedClass) {
+            if (item.appliedClass) {
+              item.el.classList.remove(item.appliedClass);
+            }
+            if (nextClass) {
+              item.el.classList.add(nextClass);
+            }
+            item.appliedClass = nextClass;
+          }
+        }
+      }
+
       rafId = requestAnimationFrame(tick);
     };
 
@@ -393,11 +541,11 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
 
         <div className="hidden sm:flex items-center gap-2.5 px-2.5 py-0.5 rounded-full bg-[#060913]/80 border border-slate-700/60 text-[10px] text-slate-300">
           <span className="flex items-center gap-1">
-            <span className="w-2 h-2 rounded-full bg-emerald-400" />
+            <span className="w-2 h-2 rounded-full bg-cyan-400 shadow-[0_0_6px_rgba(34,211,238,0.85)]" />
             Mão Dir.
           </span>
           <span className="flex items-center gap-1">
-            <span className="w-2 h-2 rounded-full bg-violet-400" />
+            <span className="w-2 h-2 rounded-full bg-purple-400 shadow-[0_0_6px_rgba(192,132,252,0.85)]" />
             Mão Esq.
           </span>
         </div>

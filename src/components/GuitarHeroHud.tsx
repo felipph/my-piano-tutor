@@ -11,6 +11,7 @@ import {
   Play,
   RotateCcw,
   SlidersHorizontal,
+  Sparkles,
   Zap,
 } from 'lucide-react';
 import {
@@ -49,6 +50,7 @@ export interface GuitarHeroHudProps {
   onRestart: () => void;
   onActivateOverdrive: () => void;
   onToggleMic: () => void;
+  onToggleTheme: () => void;
   onChangeLevel: (lvl: DifficultyLevel) => void;
 }
 
@@ -76,6 +78,7 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
   onRestart,
   onActivateOverdrive,
   onToggleMic,
+  onToggleTheme,
   onChangeLevel,
 }) => {
   const mult = scoreState.effectiveMultiplier;
@@ -151,7 +154,7 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
           <button
             type="button"
             onClick={onOpenSongDrawer}
-            className="min-h-[44px] px-3 sm:px-3.5 rounded-xl bg-slate-800/90 hover:bg-slate-700/90 border border-slate-700/85 text-slate-100 transition cursor-pointer flex items-center gap-2 min-w-0 max-w-[148px] sm:max-w-[215px] md:max-w-[240px]"
+            className="min-h-[44px] px-2.5 sm:px-3 rounded-xl bg-slate-800/90 hover:bg-slate-700/90 border border-slate-700/85 text-slate-100 transition cursor-pointer flex items-center gap-1.5 min-w-0 max-w-[130px] sm:max-w-[175px] md:max-w-[205px] lg:max-w-[240px]"
             title="Trocar Música ou Buscar Online"
           >
             <Library className="w-[18px] h-[18px] text-cyan-400 shrink-0" />
@@ -163,7 +166,7 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
           <button
             type="button"
             onClick={onTogglePlay}
-            className={`min-h-[46px] px-4 sm:px-5 rounded-xl font-display text-sm sm:text-base font-extrabold transition cursor-pointer shadow-lg flex items-center justify-center gap-1.5 shrink-0 ${
+            className={`min-h-[46px] px-3.5 sm:px-4 rounded-xl font-display text-sm sm:text-base font-extrabold transition cursor-pointer shadow-lg flex items-center justify-center gap-1.5 shrink-0 ${
               isPlaying
                 ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
                 : 'bg-gradient-to-r from-emerald-400 to-cyan-400 hover:from-emerald-300 hover:to-cyan-300 text-slate-950'
@@ -314,8 +317,8 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
           )}
         </div>
 
-        {/* RIGHT: Big Mic Button + Big Ajustes (Controls) Button */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        {/* RIGHT: Big Mic Button + Visible Arcade/Zen Toggle + Big Ajustes Button */}
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={onToggleMic}
@@ -326,7 +329,7 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
                 ? 'Desativar microfone'
                 : 'Ativar microfone para ouvir o Revas KB-330')
             }
-            className={`min-h-[44px] px-3 sm:px-3.5 rounded-xl border font-display text-sm font-bold transition cursor-pointer flex items-center gap-1.5 ${
+            className={`min-h-[44px] px-2.5 sm:px-3 rounded-xl border font-display text-sm font-bold transition cursor-pointer flex items-center gap-1.5 ${
               isMicConnected
                 ? 'bg-emerald-500/20 border-emerald-400/65 text-emerald-100 shadow-[0_0_12px_rgba(16,185,129,0.28)]'
                 : 'bg-slate-800/90 hover:bg-slate-700/90 border-slate-700/85 text-slate-100'
@@ -337,7 +340,7 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
             ) : (
               <MicOff className="w-[18px] h-[18px] text-slate-400 shrink-0" />
             )}
-            <span className="hidden sm:inline">
+            <span className="hidden md:inline">
               {isMicConnecting ? '...' : 'Mic'}
             </span>
             {isMicConnected && (
@@ -360,10 +363,38 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
             )}
           </button>
 
+          {/* Visible 44px Arcade 🔥 ⇄ Zen ✨ Sensory Toggle Pill */}
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            title={
+              themeMode === 'arcade'
+                ? 'Modo Arcade ativo (fogos de artifício, chamas e faíscas) — clique para Modo Zen'
+                : 'Modo Zen ativo (estúdio limpo, sem partículas) — clique para Modo Arcade'
+            }
+            className={`min-h-[44px] px-2.5 sm:px-3 rounded-xl border font-display text-sm font-bold transition cursor-pointer flex items-center justify-center gap-1.5 ${
+              themeMode === 'arcade'
+                ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/65 text-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.22)]'
+                : 'bg-indigo-500/20 hover:bg-indigo-500/30 border-indigo-400/60 text-indigo-200'
+            }`}
+          >
+            {themeMode === 'arcade' ? (
+              <>
+                <Flame className="w-[18px] h-[18px] text-amber-400 shrink-0" />
+                <span className="hidden sm:inline">Arcade</span>
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-[18px] h-[18px] text-indigo-300 shrink-0" />
+                <span className="hidden sm:inline">Zen</span>
+              </>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={onOpenSettings}
-            className={`relative min-h-[44px] px-3 sm:px-3.5 rounded-xl border font-display text-sm font-bold transition cursor-pointer flex items-center gap-1.5 ${
+            className={`relative min-h-[44px] px-2.5 sm:px-3 rounded-xl border font-display text-sm font-bold transition cursor-pointer flex items-center gap-1.5 ${
               isBoostSpeed
                 ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/70 text-amber-100 shadow-[0_0_14px_rgba(251,191,36,0.28)]'
                 : 'bg-slate-800/90 hover:bg-slate-700/90 border-slate-700/85 text-slate-100'
@@ -371,7 +402,7 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
             title="Abrir Ajustes (Velocidade, Modo Explorador, Som Guia, Loop A–B, USB-MIDI)"
           >
             <SlidersHorizontal className="w-[18px] h-[18px] text-cyan-300 shrink-0" />
-            <span className="hidden sm:inline">Ajustes</span>
+            <span className="hidden md:inline">Ajustes</span>
             {isCustomSpeed ? (
               <span
                 className={`px-1.5 py-0.5 rounded-md font-mono-num text-[11px] font-extrabold leading-none ${

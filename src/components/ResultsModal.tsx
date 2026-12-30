@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import {
   Award,
   Film,
@@ -18,7 +18,9 @@ import {
   MeasurePerformance,
   PerformanceRank,
   SongDocument,
+  VisualThemeMode,
 } from '@/types/music';
+import { FireworksSystem, type FireworkPalette } from './fireworks-fx';
 import { LoopRange } from './WaterfallHighway';
 
 export interface SavedPersonalBest {
@@ -72,6 +74,7 @@ export interface ResultsModalProps {
   open: boolean;
   song: SongDocument | null;
   level: DifficultyLevel;
+  themeMode?: VisualThemeMode;
   scoreState: GameScoreState;
   personalBest: SavedPersonalBest | null;
   isNewBest: boolean;
@@ -83,10 +86,18 @@ export interface ResultsModalProps {
   onClose: () => void;
 }
 
+const VICTORY_PALETTES: FireworkPalette[] = [
+  'rainbow',
+  'gold-overdrive',
+  'emerald-cyan',
+  'violet-gold',
+];
+
 export const ResultsModal: React.FC<ResultsModalProps> = ({
   open,
   song,
   level,
+  themeMode = 'arcade',
   scoreState,
   personalBest,
   isNewBest,
@@ -97,6 +108,83 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
   onOpenSongDrawer,
   onClose,
 }) => {
+  const fireworksCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const shouldCelebrateFireworks =
+    open &&
+    Boolean(song) &&
+    themeMode === 'arcade' &&
+    (scoreState.rank === 'S+' ||
+      scoreState.rank === 'S' ||
+      scoreState.rank === 'A' ||
+      scoreState.accuracyPercent >= 75);
+
+  useEffect(() => {
+    if (!shouldCelebrateFireworks) return;
+    const canvas = fireworksCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let width = window.innerWidth || 1024;
+    let height = window.innerHeight || 640;
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    const resize = () => {
+      width = Math.max(1, window.innerWidth);
+      height = Math.max(1, window.innerHeight);
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+    };
+
+    resize();
+    window.addEventListener('resize', resize);
+
+    const fireworks = new FireworksSystem(420);
+    const initialCount = scoreState.rank === 'S+' ? 6 : scoreState.rank === 'S' ? 5 : 4;
+    const initialPalette: FireworkPalette =
+      scoreState.rank === 'S+' || scoreState.rank === 'S' ? 'gold-overdrive' : 'rainbow';
+    fireworks.launchSalvo(initialCount, width, height, initialPalette);
+
+    let rafId = 0;
+    let lastTs = performance.now();
+    let salvoTimer = 0;
+    let paletteIdx = 0;
+
+    const tick = (nowTs: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (nowTs - lastTs) / 1000));
+      lastTs = nowTs;
+      salvoTimer += dt;
+
+      if (salvoTimer >= 1.2) {
+        salvoTimer = 0;
+        const palette = VICTORY_PALETTES[paletteIdx % VICTORY_PALETTES.length];
+        paletteIdx++;
+        fireworks.launchSalvo(scoreState.rank === 'S+' ? 3 : 2, width, height, palette);
+      }
+
+      fireworks.update(dt);
+
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, width, height);
+      fireworks.draw(ctx);
+      ctx.restore();
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', resize);
+      fireworks.clear();
+    };
+  }, [shouldCelebrateFireworks, scoreState.rank]);
   const { measureRows, toughestLoop } = useMemo(() => {
     if (!song) {
       return { measureRows: [] as MeasurePerformance[], toughestLoop: null as LoopRange | null };
@@ -166,7 +254,16 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
       aria-modal="true"
       aria-label="Resultado da Performance"
     >
-      <div className="relative w-full max-w-3xl rounded-2xl bg-gradient-to-b from-[#0d152b] to-[#070b17] border border-slate-700/80 shadow-[0_24px_80px_rgba(0,0,0,0.85)] overflow-hidden my-auto">
+      {/* Victory Fireworks Canvas behind modal card in Arcade mode */}
+      {shouldCelebrateFireworks && (
+        <canvas
+          ref={fireworksCanvasRef}
+          className="pointer-events-none fixed inset-0 z-0 w-full h-full"
+          aria-hidden="true"
+        />
+      )}
+
+      <div className="relative z-10 w-full max-w-3xl rounded-2xl bg-gradient-to-b from-[#0d152b]/95 to-[#070b17]/95 border border-slate-700/80 shadow-[0_24px_80px_rgba(0,0,0,0.85)] overflow-hidden my-auto">
         <div className="h-1.5 w-full bg-gradient-to-r from-emerald-400 via-cyan-400 to-amber-400" />
 
         <button
