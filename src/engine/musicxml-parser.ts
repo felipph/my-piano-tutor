@@ -475,8 +475,13 @@ export function parseMusicXmlToSong(
         }
       }
 
-      const fallbackDivisions = divisionsPerQuarter * beats * (4 / beatType);
-      const lengthDivisions = measureLengthDivisions > 0 ? measureLengthDivisions : fallbackDivisions;
+      const expectedMeasureDivisions = divisionsPerQuarter * beats * (4 / beatType);
+      const isImplicitMeasure = measureEl.getAttribute('implicit') === 'yes';
+      const lengthDivisions = isImplicitMeasure
+        ? measureLengthDivisions > 0
+          ? measureLengthDivisions
+          : expectedMeasureDivisions
+        : Math.max(measureLengthDivisions, expectedMeasureDivisions);
       const measureDurationMs = divisionsToMs(lengthDivisions, divisionsPerQuarter, bpm);
       const measureEndMs = measureStartMs + measureDurationMs;
 

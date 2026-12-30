@@ -13,6 +13,7 @@ export const DEFAULT_SENSORY_PREFERENCES: SensoryPreferences = {
   keyboardLayout: '61-key',
   readingAidMode: 'ledger-only',
   practiceMode: 'performance',
+  audioGuideMode: 'guide-and-backing',
   synthMuted: false,
   metronomeEnabled: true,
 };

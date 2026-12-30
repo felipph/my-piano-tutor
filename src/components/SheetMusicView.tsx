@@ -16,10 +16,59 @@ export interface SheetMusicViewProps {
   isOverdriveActive?: boolean;
 }
 
-interface MeasureXRange {
+interface MeasureNoteAnchor {
+  frac: number; // 0..1 relative timestamp inside measure
+  xPx: number;  // exact horizontal px inside scroll wrapper (including mountOffsetLeft)
+}
+
+interface MeasureTimelineGeometry {
   measureNumber: number;
-  leftPx: number;
-  widthPx: number;
+  bandLeftPx: number;
+  bandWidthPx: number;
+  anchors: MeasureNoteAnchor[];
+}
+
+interface OsmdStaffEntryLike {
+  relInMeasureTimestamp?: { RealValue?: number };
+  PositionAndShape?: {
+    AbsolutePosition?: { x?: number };
+  };
+}
+
+interface OsmdStaffMeasureLike {
+  staffEntries?: OsmdStaffEntryLike[];
+  PositionAndShape?: {
+    AbsolutePosition?: { x?: number };
+    BorderLeft?: number;
+    BorderRight?: number;
+  };
+}
+
+interface OsmdSourceMeasureLike {
+  Duration?: { RealValue?: number };
+}
+
+function interpolateAnchorX(anchors: MeasureNoteAnchor[], frac: number): number {
+  if (anchors.length === 0) return 0;
+  if (anchors.length === 1 || frac <= anchors[0].frac) {
+    return anchors[0].xPx;
+  }
+  const last = anchors[anchors.length - 1];
+  if (frac >= last.frac) {
+    return last.xPx;
+  }
+
+  for (let i = 0; i < anchors.length - 1; i++) {
+    const a0 = anchors[i];
+    const a1 = anchors[i + 1];
+    if (frac >= a0.frac && frac <= a1.frac) {
+      const span = a1.frac - a0.frac;
+      if (span <= 0.00001) return a0.xPx;
+      const t = (frac - a0.frac) / span;
+      return a0.xPx + (a1.xPx - a0.xPx) * t;
+    }
+  }
+  return last.xPx;
 }
 
 export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
@@ -38,12 +87,12 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
   const playheadRef = useRef<HTMLDivElement | null>(null);
   const highlightBandRef = useRef<HTMLDivElement | null>(null);
   const measureBadgeRef = useRef<HTMLSpanElement | null>(null);
-  const measureBoundsRef = useRef<MeasureXRange[]>([]);
+  const measureTimelinesRef = useRef<MeasureTimelineGeometry[]>([]);
 
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Render MusicXML with OpenSheetMusicDisplay whenever the song XML or zoom mode changes
+  // Render MusicXML with OpenSheetMusicDisplay and extract exact per-notehead anchors
   useEffect(() => {
     const mountEl = osmdMountRef.current;
     if (!mountEl || !song?.rawMusicXml) return;
@@ -51,7 +100,7 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
     let cancelled = false;
     setIsLoading(true);
     setErrorMsg(null);
-    measureBoundsRef.current = [];
+    measureTimelinesRef.current = [];
     mountEl.innerHTML = '';
 
     const loadAndRender = async () => {
@@ -79,41 +128,130 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
         await osmd.load(song.rawMusicXml);
         if (cancelled) return;
 
-        osmd.Zoom = compact ? 0.68 : fullHeight ? 0.96 : 0.8;
+        // Compact phone landscape uses 0.56 zoom so both Treble & Bass staves fit cleanly without clipping
+        osmd.Zoom = compact ? 0.56 : fullHeight ? 0.96 : 0.78;
         osmd.render();
 
-        const extracted: MeasureXRange[] = [];
+        const extracted: MeasureTimelineGeometry[] = [];
         try {
-          const svgEl = mountEl.querySelector('svg');
-          const svgWidth = svgEl ? svgEl.getBoundingClientRect().width : mountEl.scrollWidth;
+          const mountOffsetLeft = mountEl.offsetLeft || 16;
           const unitToPx = 10 * osmd.Zoom;
-          const measureList = osmd.GraphicSheet?.MeasureList;
+          const measureList = osmd.GraphicSheet?.MeasureList as
+            | Array<Array<OsmdStaffMeasureLike | undefined>>
+            | undefined;
+          const sourceMeasures = osmd.Sheet?.SourceMeasures as
+            | Array<OsmdSourceMeasureLike | undefined>
+            | undefined;
+          const fallbackDurReal =
+            song.timeSignature.beats / Math.max(1, song.timeSignature.beatType);
 
           if (measureList && measureList.length > 0) {
             for (let i = 0; i < measureList.length; i++) {
-              const staffMeasure = measureList[i]?.[0];
-              const pos = staffMeasure?.PositionAndShape;
-              if (pos && pos.AbsolutePosition && pos.Size) {
-                const leftPx = Math.max(0, (pos.AbsolutePosition.x + pos.BorderLeft) * unitToPx);
-                const widthPx = Math.max(24, (pos.BorderRight - pos.BorderLeft) * unitToPx);
+              const staffMeasures = measureList[i] ?? [];
+              const primaryStaff = staffMeasures.find((sm) => Boolean(sm?.PositionAndShape));
+              const pos = primaryStaff?.PositionAndShape;
+              const measureDurReal =
+                sourceMeasures?.[i]?.Duration?.RealValue || fallbackDurReal;
+
+              const rawMeasureLeftX = pos
+                ? mountOffsetLeft +
+                  ((pos.AbsolutePosition?.x ?? 0) + (pos.BorderLeft ?? 0)) * unitToPx
+                : mountOffsetLeft;
+              const rawMeasureEndX = pos
+                ? mountOffsetLeft +
+                  ((pos.AbsolutePosition?.x ?? 0) + (pos.BorderRight ?? 0)) * unitToPx
+                : rawMeasureLeftX + 60;
+
+              // Collect notehead / staffEntry X positions across BOTH staves (treble + bass)
+              const rawAnchors: MeasureNoteAnchor[] = [];
+              for (const sm of staffMeasures) {
+                const entries = sm?.staffEntries;
+                if (!entries || entries.length === 0) continue;
+                for (const entry of entries) {
+                  const relReal = entry?.relInMeasureTimestamp?.RealValue;
+                  const absX = entry?.PositionAndShape?.AbsolutePosition?.x;
+                  if (typeof relReal !== 'number' || typeof absX !== 'number') continue;
+                  const frac = Math.min(
+                    0.999,
+                    Math.max(0, relReal / Math.max(0.0001, measureDurReal)),
+                  );
+                  const xPx = mountOffsetLeft + absX * unitToPx;
+                  rawAnchors.push({ frac, xPx });
+                }
+              }
+
+              // Sort & deduplicate anchors with matching beat timestamps (within 0.003)
+              rawAnchors.sort((a, b) => a.frac - b.frac);
+              const merged: MeasureNoteAnchor[] = [];
+              for (const anc of rawAnchors) {
+                const prev = merged[merged.length - 1];
+                if (prev && Math.abs(anc.frac - prev.frac) < 0.003) {
+                  prev.xPx = (prev.xPx + anc.xPx) / 2;
+                } else {
+                  merged.push({ ...anc });
+                }
+              }
+
+              // Ensure monotonic X across anchors so playhead glides smoothly forward
+              for (let k = 1; k < merged.length; k++) {
+                if (merged[k].xPx < merged[k - 1].xPx) {
+                  merged[k].xPx = merged[k - 1].xPx;
+                }
+              }
+
+              const endAnchorX =
+                merged.length > 0
+                  ? Math.max(rawMeasureEndX, merged[merged.length - 1].xPx + 8)
+                  : Math.max(rawMeasureEndX, rawMeasureLeftX + 24);
+
+              if (merged.length > 0) {
+                const firstNoteX = merged[0].xPx;
+                // Add end-of-measure anchor at frac = 1.0
+                merged.push({ frac: 1.0, xPx: endAnchorX });
+
+                // Band begins cleanly at the first notehead (skipping Clef/Brace/TimeSig!)
+                const bandLeftPx = Math.max(0, firstNoteX - 10);
+                const bandWidthPx = Math.max(24, endAnchorX - bandLeftPx);
                 extracted.push({
                   measureNumber: i + 1,
-                  leftPx,
-                  widthPx,
+                  bandLeftPx,
+                  bandWidthPx,
+                  anchors: merged,
+                });
+              } else {
+                // Measure with no entries (e.g., empty/whole rest)
+                const safeLeft = Math.max(0, rawMeasureLeftX);
+                const safeWidth = Math.max(24, endAnchorX - safeLeft);
+                extracted.push({
+                  measureNumber: i + 1,
+                  bandLeftPx: safeLeft,
+                  bandWidthPx: safeWidth,
+                  anchors: [
+                    { frac: 0, xPx: safeLeft + 8 },
+                    { frac: 1, xPx: safeLeft + safeWidth },
+                  ],
                 });
               }
             }
           }
 
-          if (extracted.length === 0 && song.measures.length > 0 && svgWidth > 0) {
-            const leadPad = Math.min(72, svgWidth * 0.05);
+          // Fallback proportional layout if OSMD graphic tree was empty
+          if (extracted.length === 0 && song.measures.length > 0) {
+            const svgEl = mountEl.querySelector('svg');
+            const svgWidth = svgEl ? svgEl.getBoundingClientRect().width : mountEl.scrollWidth;
+            const leadPad = mountOffsetLeft + Math.min(84, svgWidth * 0.08);
             const usable = Math.max(100, svgWidth - leadPad);
             const step = usable / song.measures.length;
             song.measures.forEach((m, idx) => {
+              const leftPx = leadPad + idx * step;
               extracted.push({
                 measureNumber: m.number,
-                leftPx: leadPad + idx * step,
-                widthPx: step,
+                bandLeftPx: leftPx,
+                bandWidthPx: step,
+                anchors: [
+                  { frac: 0, xPx: leftPx + 8 },
+                  { frac: 1, xPx: leftPx + step },
+                ],
               });
             });
           }
@@ -121,7 +259,7 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
           // Safe fallback handled during scroll loop
         }
 
-        measureBoundsRef.current = extracted;
+        measureTimelinesRef.current = extracted;
         setIsLoading(false);
       } catch (err) {
         if (!cancelled) {
@@ -137,9 +275,9 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [song?.id, song?.rawMusicXml, compact, fullHeight, song?.measures]);
+  }, [song?.id, song?.rawMusicXml, compact, fullHeight, song?.measures, song?.timeSignature]);
 
-  // Smooth horizontal scroll & playhead cursor synced to currentTimeMsRef
+  // Smooth horizontal scroll & exact notehead-aligned playhead cursor synced to currentTimeMsRef
   useEffect(() => {
     if (!song) return;
 
@@ -171,15 +309,16 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
           measureBadgeRef.current.textContent = `Compasso ${activeMeasure.number}/${song.measures.length}`;
         }
 
-        const bounds = measureBoundsRef.current;
+        const timelines = measureTimelinesRef.current;
         let cursorX = 0;
         let bandLeft = 0;
         let bandW = 60;
 
-        if (bounds[activeIdx]) {
-          bandLeft = bounds[activeIdx].leftPx;
-          bandW = bounds[activeIdx].widthPx;
-          cursorX = bandLeft + bandW * frac;
+        const geom = timelines[activeIdx];
+        if (geom) {
+          bandLeft = geom.bandLeftPx;
+          bandW = geom.bandWidthPx;
+          cursorX = interpolateAnchorX(geom.anchors, frac);
         } else {
           const totalW = Math.max(scrollEl.scrollWidth, 1);
           const ratio = song.durationMs > 0 ? Math.min(1, nowMs / song.durationMs) : 0;
@@ -201,7 +340,7 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
           const targetScrollLeft = Math.max(0, cursorX - viewportW * 0.28);
           const diff = targetScrollLeft - scrollEl.scrollLeft;
           if (Math.abs(diff) > 0.75) {
-            scrollEl.scrollLeft += diff * 0.18;
+            scrollEl.scrollLeft += diff * 0.2;
           }
         }
       }
@@ -227,7 +366,7 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
       }`}
     >
       {/* Subtle Top Overlay Info Bar */}
-      <div className="pointer-events-none absolute top-1.5 left-2.5 right-2.5 z-20 flex items-center justify-between gap-2">
+      <div className="pointer-events-none absolute top-1 left-2.5 right-2.5 z-20 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 flex-wrap">
           <span
             ref={measureBadgeRef}
@@ -269,7 +408,11 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
         ref={scrollContainerRef}
         className="osmd-dark-surface relative flex-1 w-full overflow-x-auto overflow-y-hidden flex items-center"
       >
-        <div className="relative min-w-full flex items-center py-2 px-4">
+        <div
+          className={`relative min-w-full flex items-center px-4 ${
+            compact ? 'py-0.5' : 'py-1.5'
+          }`}
+        >
           {/* Active Measure Spotlight Band */}
           <div
             ref={highlightBandRef}
@@ -281,7 +424,7 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
             style={{ width: 64, willChange: 'transform, width' }}
           />
 
-          {/* Glowing Vertical Playhead */}
+          {/* Glowing Vertical Playhead aligned dead-center to noteheads */}
           <div
             ref={playheadRef}
             className={`pointer-events-none absolute top-1 bottom-1 left-0 w-[2.5px] z-10 rounded-full ${
@@ -293,7 +436,7 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
           />
 
           {/* OSMD SVG Target */}
-          <div ref={osmdMountRef} className="relative z-0 min-h-[76px]" />
+          <div ref={osmdMountRef} className="relative z-0 min-h-[64px]" />
         </div>
       </div>
 

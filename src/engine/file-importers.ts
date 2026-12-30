@@ -21,6 +21,7 @@ interface MidiNoteEvent {
   velocity: number;
   startTick: number;
   endTick: number;
+  channel: number;
 }
 
 interface MidiParseResult {
@@ -305,7 +306,10 @@ function parseMidiBuffer(buffer: ArrayBuffer, fallbackTitle?: string): MidiParse
     let cursor = trackStart;
     let tick = 0;
     let runningStatus = 0;
-    const active = new Map<string, { startTick: number; velocity: number; midiNote: number }>();
+    const active = new Map<
+      string,
+      { startTick: number; velocity: number; midiNote: number; channel: number }
+    >();
 
     while (cursor < trackEnd) {
       const delta = readVarLen(bytes, cursor);
@@ -376,9 +380,15 @@ function parseMidiBuffer(buffer: ArrayBuffer, fallbackTitle?: string): MidiParse
             velocity: previous.velocity,
             startTick: previous.startTick,
             endTick: Math.max(previous.startTick + 1, tick),
+            channel: previous.channel,
           });
         }
-        active.set(key, { startTick: tick, velocity: data2 / 127, midiNote: data1 });
+        active.set(key, {
+          startTick: tick,
+          velocity: data2 / 127,
+          midiNote: data1,
+          channel,
+        });
       } else if (command === 0x80 || (command === 0x90 && data2 === 0)) {
         const previous = active.get(key);
         if (previous) {
@@ -387,6 +397,7 @@ function parseMidiBuffer(buffer: ArrayBuffer, fallbackTitle?: string): MidiParse
             velocity: previous.velocity,
             startTick: previous.startTick,
             endTick: Math.max(previous.startTick + 1, tick),
+            channel: previous.channel,
           });
           active.delete(key);
         }
@@ -399,6 +410,7 @@ function parseMidiBuffer(buffer: ArrayBuffer, fallbackTitle?: string): MidiParse
         velocity: leftover.velocity,
         startTick: leftover.startTick,
         endTick: leftover.startTick + ticksPerQuarter,
+        channel: leftover.channel,
       });
     }
   }
@@ -459,7 +471,13 @@ interface QuantizedNote {
   startDiv: number;
   durationDiv: number;
   staff: 1 | 2;
+  velocity: number;
 }
+
+const MAX_SONG_MEASURES = 96;
+const DRUM_CHANNEL = 9;
+const MAX_RIGHT_HAND_CHORD = 3;
+const MAX_LEFT_HAND_CHORD = 2;
 
 interface ChordEvent {
   startDiv: number;
@@ -565,9 +583,36 @@ function writeVoiceXml(
   return { xml, lengthDiv: cursor };
 }
 
-function quantizeNotes(parsed: MidiParseResult): QuantizedNote[] {
-  const sixteenthTicks = parsed.ticksPerQuarter / XML_DIVISIONS;
-  return parsed.notes.map((note) => {
+function selectPianoNotes(notes: MidiNoteEvent[]): MidiNoteEvent[] {
+  const melodic = notes.filter((note) => note.channel !== DRUM_CHANNEL);
+  return melodic.length > 0 ? melodic : notes;
+}
+
+function trimLeadingEmptyMeasures(
+  notes: MidiNoteEvent[],
+  ticksPerQuarter: number,
+  beats: number,
+  beatType: number,
+): MidiNoteEvent[] {
+  if (notes.length === 0) {
+    return notes;
+  }
+  const ticksPerMeasure = Math.max(1, ticksPerQuarter * beats * (4 / beatType));
+  const firstNoteTick = notes.reduce((min, note) => Math.min(min, note.startTick), Number.POSITIVE_INFINITY);
+  if (!Number.isFinite(firstNoteTick) || firstNoteTick < ticksPerMeasure) {
+    return notes;
+  }
+  const shift = Math.floor(firstNoteTick / ticksPerMeasure) * ticksPerMeasure;
+  return notes.map((note) => ({
+    ...note,
+    startTick: Math.max(0, note.startTick - shift),
+    endTick: Math.max(1, note.endTick - shift),
+  }));
+}
+
+function quantizeNotes(notes: MidiNoteEvent[], ticksPerQuarter: number): QuantizedNote[] {
+  const sixteenthTicks = ticksPerQuarter / XML_DIVISIONS;
+  return notes.map((note) => {
     const startDiv = Math.max(0, Math.round(note.startTick / sixteenthTicks));
     const endDiv = Math.max(startDiv + 1, Math.round(note.endTick / sixteenthTicks));
     return {
@@ -575,8 +620,45 @@ function quantizeNotes(parsed: MidiParseResult): QuantizedNote[] {
       startDiv,
       durationDiv: endDiv - startDiv,
       staff: note.midiNote >= 60 ? 1 : 2,
+      velocity: note.velocity,
     };
   });
+}
+
+function dedupeAndCapChordDensity(notes: QuantizedNote[]): QuantizedNote[] {
+  const bestByPitch = new Map<string, QuantizedNote>();
+  for (const note of notes) {
+    const key = `${note.staff}:${note.startDiv}:${note.midiNote}`;
+    const previous = bestByPitch.get(key);
+    if (
+      !previous ||
+      note.durationDiv > previous.durationDiv ||
+      (note.durationDiv === previous.durationDiv && note.velocity > previous.velocity)
+    ) {
+      bestByPitch.set(key, note);
+    }
+  }
+
+  const byOnset = new Map<string, QuantizedNote[]>();
+  for (const note of bestByPitch.values()) {
+    const key = `${note.staff}:${note.startDiv}`;
+    const group = byOnset.get(key) ?? [];
+    group.push(note);
+    byOnset.set(key, group);
+  }
+
+  const capped: QuantizedNote[] = [];
+  for (const group of byOnset.values()) {
+    const staff = group[0]?.staff ?? 1;
+    if (staff === 1) {
+      group.sort((a, b) => b.midiNote - a.midiNote);
+      capped.push(...group.slice(0, MAX_RIGHT_HAND_CHORD));
+    } else {
+      group.sort((a, b) => a.midiNote - b.midiNote);
+      capped.push(...group.slice(0, MAX_LEFT_HAND_CHORD));
+    }
+  }
+  return capped;
 }
 
 function splitAcrossMeasures(notes: QuantizedNote[], measureDivisions: number): QuantizedNote[] {
@@ -634,12 +716,23 @@ export function convertMidiBufferToMusicXml(buffer: ArrayBuffer, fallbackTitle?:
     1,
     Math.round(parsed.beats * XML_DIVISIONS * (4 / parsed.beatType)),
   );
-  const quantized = splitAcrossMeasures(quantizeNotes(parsed), measureDivisions);
+  const pianoNotes = trimLeadingEmptyMeasures(
+    selectPianoNotes(parsed.notes),
+    parsed.ticksPerQuarter,
+    parsed.beats,
+    parsed.beatType,
+  );
+  const quantized = dedupeAndCapChordDensity(
+    splitAcrossMeasures(quantizeNotes(pianoNotes, parsed.ticksPerQuarter), measureDivisions),
+  ).filter((note) => note.startDiv < MAX_SONG_MEASURES * measureDivisions);
   const lastDiv = quantized.reduce(
     (max, note) => Math.max(max, note.startDiv + note.durationDiv),
     measureDivisions,
   );
-  const measureCount = Math.max(1, Math.ceil(lastDiv / measureDivisions));
+  const measureCount = Math.min(
+    MAX_SONG_MEASURES,
+    Math.max(1, Math.ceil(lastDiv / measureDivisions)),
+  );
   const measuresXml: string[] = [];
   for (let measureIndex = 0; measureIndex < measureCount; measureIndex += 1) {
     const measureStart = measureIndex * measureDivisions;

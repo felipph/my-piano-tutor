@@ -311,21 +311,21 @@ export const MelodyPortalModal: React.FC<MelodyPortalModalProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onEnterFreeMode}
-              className="px-2.5 py-1.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-cyan-200 font-display text-[11px] font-bold transition cursor-pointer"
+              className="min-h-[44px] px-3.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-cyan-200 font-display text-xs sm:text-sm font-bold transition cursor-pointer"
             >
               Modo Livre (Entrar Direto)
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
+              className="min-h-[44px] min-w-[44px] rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center transition cursor-pointer"
               aria-label="Fechar portal"
             >
-              <X className="w-4 h-4" />
+              <X className="w-5 h-5" />
             </button>
           </div>
         </div>
@@ -334,7 +334,7 @@ export const MelodyPortalModal: React.FC<MelodyPortalModalProps> = ({
         <div className="p-4 sm:p-5 space-y-4 max-h-[84dvh] overflow-y-auto studio-scroll">
           {/* Mode Tabs + Live Input Badges */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1 bg-slate-900/90 border border-slate-800 rounded-xl p-1">
+            <div className="flex items-center gap-1.5 bg-slate-900/90 border border-slate-800 rounded-xl p-1">
               <button
                 type="button"
                 disabled={profiles.length === 0}
@@ -342,35 +342,35 @@ export const MelodyPortalModal: React.FC<MelodyPortalModalProps> = ({
                   setTab('unlock');
                   handleClearCrystals();
                 }}
-                className={`flex items-center gap-1.5 px-3 py-1 rounded-lg font-display text-xs font-bold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                className={`min-h-[44px] flex items-center gap-1.5 px-3.5 rounded-lg font-display text-xs sm:text-sm font-bold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                   tab === 'unlock'
                     ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <KeyRound className="w-3.5 h-3.5" />
+                <KeyRound className="w-4 h-4" />
                 Abrir Portal ({profiles.length})
               </button>
               <button
                 type="button"
                 onClick={() => setTab('create')}
-                className={`flex items-center gap-1.5 px-3 py-1 rounded-lg font-display text-xs font-bold transition cursor-pointer ${
+                className={`min-h-[44px] flex items-center gap-1.5 px-3.5 rounded-lg font-display text-xs sm:text-sm font-bold transition cursor-pointer ${
                   tab === 'create'
                     ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-4 h-4" />
                 Novo Perfil
               </button>
             </div>
 
             {/* Quick Mic & USB-MIDI activation right inside the portal */}
-            <div className="flex items-center gap-1.5 text-[11px]">
+            <div className="flex items-center gap-2 text-xs sm:text-sm">
               <button
                 type="button"
                 onClick={onToggleMic}
-                className={`px-2.5 py-1 rounded-lg border font-display font-semibold transition cursor-pointer ${
+                className={`min-h-[44px] px-3 rounded-xl border font-display font-semibold transition cursor-pointer ${
                   isMicConnected
                     ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
                     : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
@@ -381,7 +381,7 @@ export const MelodyPortalModal: React.FC<MelodyPortalModalProps> = ({
               <button
                 type="button"
                 onClick={onToggleMidi}
-                className={`px-2.5 py-1 rounded-lg border font-display font-semibold transition cursor-pointer ${
+                className={`min-h-[44px] px-3 rounded-xl border font-display font-semibold transition cursor-pointer ${
                   isMidiConnected
                     ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200'
                     : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
@@ -448,9 +448,9 @@ export const MelodyPortalModal: React.FC<MelodyPortalModalProps> = ({
                   <button
                     type="button"
                     onClick={handleClearCrystals}
-                    className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-cyan-200 transition cursor-pointer"
+                    className="min-h-[44px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 flex items-center gap-1.5 text-xs font-display font-semibold text-slate-300 hover:text-cyan-200 transition cursor-pointer"
                   >
-                    <RotateCcw className="w-3 h-3" />
+                    <RotateCcw className="w-3.5 h-3.5" />
                     Limpar
                   </button>
                 </div>
@@ -631,9 +631,9 @@ export const MelodyPortalModal: React.FC<MelodyPortalModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setNewMelodyPcs([])}
-                    className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-cyan-200 cursor-pointer"
+                    className="min-h-[44px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 flex items-center gap-1.5 text-xs font-display font-semibold text-slate-300 hover:text-cyan-200 cursor-pointer"
                   >
-                    <RotateCcw className="w-3 h-3" />
+                    <RotateCcw className="w-3.5 h-3.5" />
                     Limpar
                   </button>
                 </div>
@@ -648,7 +648,7 @@ export const MelodyPortalModal: React.FC<MelodyPortalModalProps> = ({
                         setNewMelodyPcs([...preset.pitchClasses]);
                         onPreviewNote(60 + preset.pitchClasses[0]);
                       }}
-                      className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-[11px] text-cyan-100 font-display font-semibold transition cursor-pointer"
+                      className="min-h-[44px] flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-cyan-100 font-display font-semibold transition cursor-pointer"
                     >
                       <Wand2 className="w-3 h-3 text-amber-300" />
                       <span>{preset.label}</span>
@@ -686,7 +686,7 @@ export const MelodyPortalModal: React.FC<MelodyPortalModalProps> = ({
               <button
                 type="submit"
                 disabled={newMelodyPcs.length !== 6 || isSaving}
-                className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-gradient-to-r from-emerald-400 via-cyan-400 to-amber-300 hover:from-emerald-300 hover:to-amber-200 disabled:opacity-45 text-slate-950 font-display font-extrabold text-sm shadow-lg transition cursor-pointer"
+                className="w-full min-h-[48px] flex items-center justify-center gap-2 py-2.5 rounded-xl bg-gradient-to-r from-emerald-400 via-cyan-400 to-amber-300 hover:from-emerald-300 hover:to-amber-200 disabled:opacity-45 text-slate-950 font-display font-extrabold text-sm shadow-lg transition cursor-pointer"
               >
                 <Zap className="w-4 h-4 fill-current" />
                 <span>

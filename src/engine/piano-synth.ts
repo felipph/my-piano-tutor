@@ -151,6 +151,13 @@ export class PianoSynth {
     return this.muted;
   }
 
+  getHardwareTimeMs(): number | null {
+    if (this.audioContext && this.audioContext.state === 'running') {
+      return this.audioContext.currentTime * 1000;
+    }
+    return null;
+  }
+
   dispose(): void {
     for (const midi of [...this.voices.keys()]) {
       this.noteOff(midi);

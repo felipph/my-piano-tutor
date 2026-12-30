@@ -32,6 +32,36 @@ export const MELODY_PRESETS: MelodyPreset[] = [
     origin: 'Acorde Dó Maior',
     pitchClasses: [0, 4, 7, 0, 7, 4],
   },
+  {
+    id: 'eponas-song',
+    label: "Epona's Song",
+    origin: 'Zelda: Ocarina of Time',
+    pitchClasses: [2, 11, 9, 2, 11, 9],
+  },
+  {
+    id: 'song-of-time',
+    label: 'Song of Time',
+    origin: 'Zelda: Ocarina of Time',
+    pitchClasses: [2, 9, 5, 2, 9, 5],
+  },
+  {
+    id: 'suns-song',
+    label: "Sun's Song",
+    origin: 'Zelda: Ocarina of Time',
+    pitchClasses: [9, 5, 2, 9, 5, 2],
+  },
+  {
+    id: 'minuet-of-forest',
+    label: 'Minuet of Forest',
+    origin: 'Zelda: Ocarina of Time',
+    pitchClasses: [2, 2, 11, 9, 11, 9],
+  },
+  {
+    id: 'prelude-of-light',
+    label: 'Prelude of Light',
+    origin: 'Zelda: Ocarina of Time',
+    pitchClasses: [2, 9, 2, 9, 11, 9],
+  },
 ];
 
 export type MelodyStepResult = {

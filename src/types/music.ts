@@ -16,6 +16,8 @@ export type PerformanceRank = 'S+' | 'S' | 'A' | 'B' | 'C';
 
 export type PracticePlayMode = 'performance' | 'explorer';
 
+export type AudioGuideMode = 'guide-and-backing' | 'backing-only' | 'muted';
+
 export type ReadingAidMode = 'off' | 'ledger-only' | 'all';
 
 export type DynamicMarking = 'p' | 'mf' | 'f';
@@ -39,8 +41,19 @@ export interface SensoryPreferences {
   keyboardLayout: KeyboardLayoutMode;
   readingAidMode: ReadingAidMode;
   practiceMode: PracticePlayMode;
+  audioGuideMode?: AudioGuideMode;
   synthMuted: boolean;
   metronomeEnabled: boolean;
+}
+
+export interface OnlineSongSearchResult {
+  id: string;
+  title: string;
+  source: 'bitmidi' | 'archive';
+  format: 'midi' | 'musicxml' | 'mxl';
+  downloadTarget: string;
+  plays?: number;
+  creator?: string;
 }
 
 export interface PlayerProfile {
@@ -160,6 +173,7 @@ export interface SeedSongMeta {
   title: string;
   subtitle: string;
   franchise: string;
+  category?: 'ocarina-melody' | 'warp-song' | 'hyrule-theme';
   bpm: number;
   timeSignatureLabel: string;
   xmlUrl: string;
