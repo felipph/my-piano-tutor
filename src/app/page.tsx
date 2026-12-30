@@ -3,6 +3,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SEED_SONGS } from '@/data/seed-songs';
 import {
+  compositionToMusicXml,
+  createEmptyComposition,
   importSongFileToMusicXml,
   MicInputAdapter,
   NoteEventBus,
@@ -15,14 +17,18 @@ import {
 import { useWakeLock } from '@/hooks/useWakeLock';
 import {
   DEFAULT_SENSORY_PREFERENCES,
+  deleteComposition,
   deleteCustomSong,
+  duplicateComposition,
   getActiveProfileId,
   getBestConcertReplay,
+  listCompositions,
   listCustomSongs,
   listPersonalBests,
   listProfiles,
   PersonalBestEntry,
   recordPersonalBest,
+  saveComposition,
   saveConcertReplay,
   saveCustomSong,
   setActiveProfileId,
@@ -30,6 +36,7 @@ import {
 } from '@/storage/profile-store';
 import {
   AudioGuideMode,
+  CompositionDocument,
   ConcertReplayRecord,
   DifficultyLevel,
   GameScoreState,
@@ -51,14 +58,19 @@ import {
   StoredCustomSong,
   VisualThemeMode,
 } from '@/types/music';
+import { CompositionStudio } from '@/components/CompositionStudio';
 import { GuitarHeroHud, StageViewMode } from '@/components/GuitarHeroHud';
+import { HomeHub } from '@/components/HomeHub';
 import { Keyboard61 } from '@/components/Keyboard61';
+import { LandscapeGuard } from '@/components/LandscapeGuard';
 import { MelodyPortalModal } from '@/components/MelodyPortalModal';
 import { ResultsModal, SavedPersonalBest } from '@/components/ResultsModal';
 import { SheetMusicView } from '@/components/SheetMusicView';
 import { SongSelectorDrawer } from '@/components/SongSelectorDrawer';
 import { TouchSettingsModal } from '@/components/TouchSettingsModal';
 import { LoopRange, WaterfallHighway } from '@/components/WaterfallHighway';
+
+type AppScreen = 'hub' | 'stage' | 'studio';
 
 const FREE_PROFILE_ID = 'free-mode';
 
@@ -89,6 +101,11 @@ interface ActiveXmlSource {
 }
 
 export default function PianoTutorStagePage() {
+  // Fase C1 Top-Level Navigation Screen ('hub' | 'stage' | 'studio')
+  const [appScreen, setAppScreen] = useState<AppScreen>('hub');
+  const [compositions, setCompositions] = useState<CompositionDocument[]>([]);
+  const [activeComposition, setActiveComposition] = useState<CompositionDocument | null>(null);
+
   // Phase 2 Profile & Portal state
   const [profiles, setProfiles] = useState<PlayerProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<PlayerProfile | null>(null);
@@ -156,11 +173,12 @@ export default function PianoTutorStagePage() {
   const [recentHitMidis, setRecentHitMidis] = useState<Map<number, HandTrack>>(() => new Map());
   const [isCompactLandscape, setIsCompactLandscape] = useState(false);
   const [eventBusInstance, setEventBusInstance] = useState<NoteEventBus | null>(null);
+  const [synthInstance, setSynthInstance] = useState<PianoSynth | null>(null);
 
   const effectiveProfileId = activeProfile?.id ?? FREE_PROFILE_ID;
 
-  // Keep screen awake on Android tablets/phones while playing or listening
-  useWakeLock(isPlaying || isMicConnected || isMidiConnected);
+  // Keep screen awake on Android tablets/phones while playing, composing, or listening
+  useWakeLock(appScreen === 'studio' || isPlaying || isMicConnected || isMidiConnected);
 
   // Parse SongDocument whenever XML source, level, or keyboard layout changes
   const song: SongDocument | null = useMemo(() => {
@@ -208,6 +226,8 @@ export default function PianoTutorStagePage() {
   const replayKeyReleaseTimersRef = useRef<number[]>([]);
 
   // Latest reactive values for rAF & bus callbacks
+  const appScreenRef = useRef(appScreen);
+  appScreenRef.current = appScreen;
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
   const isReplayingRef = useRef(isReplaying);
@@ -258,14 +278,16 @@ export default function PianoTutorStagePage() {
     [activeProfile],
   );
 
-  // Load saved profile data (custom songs + personal bests)
+  // Load saved profile data (custom songs + compositions + personal bests)
   const refreshProfileData = useCallback(async (profileId: string) => {
     try {
-      const [songs, bests] = await Promise.all([
+      const [songs, comps, bests] = await Promise.all([
         listCustomSongs(profileId),
+        listCompositions(profileId),
         listPersonalBests(profileId),
       ]);
       setCustomSongs(songs.sort((a, b) => b.addedAt - a.addedAt));
+      setCompositions(comps.sort((a, b) => b.updatedAt - a.updatedAt));
       setPersonalBests(bests);
     } catch (err) {
       console.error('Failed to load profile data:', err);
@@ -443,6 +465,7 @@ export default function PianoTutorStagePage() {
     virtualAdapterRef.current = virtual;
     synthRef.current = synth;
     setEventBusInstance(bus);
+    setSynthInstance(synth);
     setIsMidiSupported(WebMidiAdapter.isSupported());
 
     const unregMic = bus.registerAdapter(mic);
@@ -454,6 +477,11 @@ export default function PianoTutorStagePage() {
     void virtual.connect();
 
     const unsubOn = bus.onNoteOn((event: NoteEvent) => {
+      // CompositionStudio manages its own live synth & recording when active
+      if (appScreenRef.current !== 'stage') {
+        return;
+      }
+
       activeMidisRef.current.add(event.midiNote);
       setActiveMidis(new Set(activeMidisRef.current));
 
@@ -498,6 +526,9 @@ export default function PianoTutorStagePage() {
     });
 
     const unsubOff = bus.onNoteOff((event: NoteEvent) => {
+      if (appScreenRef.current !== 'stage') {
+        return;
+      }
       activeMidisRef.current.delete(event.midiNote);
       setActiveMidis(new Set(activeMidisRef.current));
       if (event.source === 'virtual') {
@@ -1258,7 +1289,115 @@ export default function PianoTutorStagePage() {
     synth.playNote(midiNote, 360, 0.8);
   }, []);
 
-  // Global keyboard shortcuts
+  // Fase C1 Composition Studio & HomeHub Navigation Handlers
+  const handleGoHome = useCallback(() => {
+    setIsPlaying(false);
+    setCountInBeat(null);
+    setIsDrawerOpen(false);
+    setIsSettingsOpen(false);
+    setShowResults(false);
+    setAppScreen('hub');
+  }, []);
+
+  const handleOpenStage = useCallback(() => {
+    setAppScreen('stage');
+  }, []);
+
+  const handleCreateComposition = useCallback(async () => {
+    const nextNumber = compositions.length + 1;
+    const fresh = createEmptyComposition(
+      effectiveProfileIdRef.current,
+      `Minha Música #${nextNumber}`,
+    );
+    try {
+      await saveComposition(fresh);
+    } catch (err) {
+      console.error('Failed to save new composition:', err);
+    }
+    setCompositions((prev) => [fresh, ...prev]);
+    setActiveComposition(fresh);
+    setIsPlaying(false);
+    setCountInBeat(null);
+    setAppScreen('studio');
+  }, [compositions.length]);
+
+  const handleOpenComposition = useCallback((doc: CompositionDocument) => {
+    setActiveComposition(doc);
+    setIsPlaying(false);
+    setCountInBeat(null);
+    setAppScreen('studio');
+  }, []);
+
+  const handleOpenStudioFromStage = useCallback(() => {
+    setIsPlaying(false);
+    setCountInBeat(null);
+    if (activeComposition) {
+      setAppScreen('studio');
+      return;
+    }
+    if (compositions.length > 0) {
+      setActiveComposition(compositions[0]!);
+      setAppScreen('studio');
+      return;
+    }
+    void handleCreateComposition();
+  }, [activeComposition, compositions, handleCreateComposition]);
+
+  const handleSaveComposition = useCallback(async (updatedDoc: CompositionDocument) => {
+    await saveComposition(updatedDoc);
+    setCompositions((prev) => {
+      const exists = prev.some((c) => c.id === updatedDoc.id);
+      const next = exists
+        ? prev.map((c) => (c.id === updatedDoc.id ? updatedDoc : c))
+        : [updatedDoc, ...prev];
+      return next.sort((a, b) => b.updatedAt - a.updatedAt);
+    });
+    setActiveComposition((cur) => (cur?.id === updatedDoc.id ? updatedDoc : cur));
+  }, []);
+
+  const handleDuplicateComposition = useCallback(async (compositionId: string) => {
+    try {
+      const copy = await duplicateComposition(compositionId);
+      if (!copy) return;
+      setCompositions((prev) => [copy, ...prev]);
+      if (appScreenRef.current === 'studio') {
+        setActiveComposition(copy);
+      }
+    } catch (err) {
+      console.error('Failed to duplicate composition:', err);
+    }
+  }, []);
+
+  const handleDeleteComposition = useCallback(async (compositionId: string) => {
+    try {
+      await deleteComposition(compositionId);
+      setCompositions((prev) => prev.filter((c) => c.id !== compositionId));
+      setActiveComposition((cur) => (cur?.id === compositionId ? null : cur));
+    } catch (err) {
+      console.error('Failed to delete composition:', err);
+    }
+  }, []);
+
+  const handlePlayCompositionOnStage = useCallback(async (doc: CompositionDocument) => {
+    setLoadError(null);
+    try {
+      await saveComposition(doc);
+    } catch {
+      // Proceed even if storage write failed
+    }
+    const xmlText = compositionToMusicXml(doc);
+    setLoopRange(null);
+    setIsReplaying(false);
+    setShowResults(false);
+    setActiveSource({
+      id: doc.id,
+      subtitleOverride: 'Composição Própria',
+      xmlText,
+    });
+    setAppScreen('stage');
+  }, []);
+
+  // Global keyboard shortcuts (Stage only)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isPortalOpenRef.current || isSettingsOpenRef.current) {
@@ -1266,6 +1405,9 @@ export default function PianoTutorStagePage() {
           setIsPortalOpen(false);
           setIsSettingsOpen(false);
         }
+        return;
+      }
+      if (appScreenRef.current !== 'stage') {
         return;
       }
       const target = e.target as HTMLElement | null;
@@ -1327,145 +1469,232 @@ export default function PianoTutorStagePage() {
     : 'h-[19%] min-h-[92px] max-h-[138px] shrink-0';
 
   return (
-    <main className="w-full h-[100dvh] flex flex-col bg-[#060913] text-slate-100 overflow-hidden">
-      {/* Single Spacious Finger-First Guitar Hero Top Bar */}
-      <GuitarHeroHud
-        songTitle={song?.title ?? 'Carregando...'}
-        activeProfile={activeProfile}
-        scoreState={scoreState}
-        isPlaying={isPlaying}
-        isReplaying={isReplaying}
-        level={level}
-        playbackRate={playbackRate}
-        themeMode={themeMode}
-        practiceMode={practiceMode}
-        isMicConnected={isMicConnected}
-        isMicConnecting={isMicConnecting}
-        micLevel={micLevel}
-        micError={micError}
-        isMidiConnected={isMidiConnected}
-        midiError={midiError}
-        loopRange={loopRange}
-        onOpenPortal={() => setIsPortalOpen(true)}
-        onOpenSongDrawer={() => setIsDrawerOpen(true)}
-        onOpenSettings={() => setIsSettingsOpen(true)}
-        onTogglePlay={handleTogglePlay}
-        onRestart={handleRestart}
-        onActivateOverdrive={handleActivateOverdrive}
-        onToggleMic={handleToggleMic}
-        onToggleTheme={handleToggleTheme}
-        onChangeLevel={(lvl) => setLevel(lvl)}
-      />
-
-      {/* Non-blocking load error notice */}
-      {loadError && (
-        <div className="px-3 py-1.5 bg-amber-500/15 border-b border-amber-400/35 text-amber-200 text-xs flex items-center justify-between">
-          <span>{loadError}</span>
-          <button
-            type="button"
-            onClick={() => setLoadError(null)}
-            className="text-amber-100 underline ml-3 cursor-pointer"
-          >
-            Fechar
-          </button>
-        </div>
+    <LandscapeGuard>
+      {appScreen === 'hub' && (
+        <HomeHub
+          activeProfile={activeProfile}
+          notationMode={notationMode}
+          themeMode={themeMode}
+          compositions={compositions}
+          onOpenStage={handleOpenStage}
+          onCreateComposition={() => void handleCreateComposition()}
+          onOpenComposition={handleOpenComposition}
+          onPlayCompositionOnStage={(doc) => void handlePlayCompositionOnStage(doc)}
+          onDuplicateComposition={(id) => void handleDuplicateComposition(id)}
+          onDeleteComposition={(id) => void handleDeleteComposition(id)}
+          onOpenPortal={() => setIsPortalOpen(true)}
+          onToggleNotation={handleToggleNotation}
+          onToggleTheme={handleToggleTheme}
+        />
       )}
 
-      {/* Main Performance Stage */}
-      <section className="flex-1 min-h-0 flex flex-col overflow-hidden">
-        {/* 1. Synchronized OSMD Sheet Music Strip (Exact Notehead Playhead Alignment) */}
-        {viewMode !== 'waterfall' && (
-          <div className={sheetHeightClass}>
-            <SheetMusicView
-              song={song}
-              currentTimeMsRef={currentTimeMsRef}
-              isPlaying={isPlaying}
-              compact={isCompactLandscape}
-              fullHeight={viewMode === 'sheet'}
-              loopRange={loopRange}
-              readingAidMode={readingAidMode}
-              practiceMode={practiceMode}
-              isOverdriveActive={scoreState.isOverdriveActive && themeMode === 'arcade'}
-            />
-          </div>
-        )}
+      {appScreen === 'studio' && activeComposition && (
+        <CompositionStudio
+          composition={activeComposition}
+          notationMode={notationMode}
+          keyboardLayout={keyboardLayout}
+          eventBus={eventBusInstance}
+          synth={synthInstance}
+          isMicConnected={isMicConnected}
+          isMicConnecting={isMicConnecting}
+          micLevel={micLevel}
+          isMidiSupported={isMidiSupported}
+          isMidiConnected={isMidiConnected}
+          midiDevices={midiDevices}
+          onSaveComposition={handleSaveComposition}
+          onDuplicateComposition={(id) => void handleDuplicateComposition(id)}
+          onPlayOnStage={(doc) => void handlePlayCompositionOnStage(doc)}
+          onGoHome={handleGoHome}
+          onToggleMic={handleToggleMic}
+          onToggleMidi={handleToggleMidi}
+        />
+      )}
 
-        {/* 2. 60fps Guitar Hero Waterfall Highway */}
-        {viewMode !== 'sheet' && (
-          <div className="flex-1 min-h-0 relative">
-            <WaterfallHighway
-              song={song}
-              layout={keyboardLayout}
-              notationMode={notationMode}
-              themeMode={themeMode}
-              readingAidMode={readingAidMode}
-              practiceMode={practiceMode}
-              waitingMidis={waitingMidis}
-              isReplaying={isReplaying}
-              onStopReplay={handleStopReplay}
-              playbackRate={playbackRate}
-              isPlaying={isPlaying}
-              countInBeat={countInBeat}
-              loopRange={loopRange}
-              currentTimeMsRef={currentTimeMsRef}
-              activeMidisRef={activeMidisRef}
-              scoreStateRef={scoreStateRef}
-              feedbackQueueRef={feedbackQueueRef}
-              evaluatedJudgmentsRef={evaluatedJudgmentsRef}
-              milestoneBanner={visibleBanner}
-            />
-          </div>
-        )}
+      {appScreen === 'stage' && (
+        <main className="w-full h-[100dvh] flex flex-col bg-[#060913] text-slate-100 overflow-hidden">
+          {/* Single Spacious Finger-First Guitar Hero Top Bar */}
+          <GuitarHeroHud
+            songTitle={song?.title ?? 'Carregando...'}
+            activeProfile={activeProfile}
+            scoreState={scoreState}
+            isPlaying={isPlaying}
+            isReplaying={isReplaying}
+            level={level}
+            playbackRate={playbackRate}
+            themeMode={themeMode}
+            practiceMode={practiceMode}
+            isMicConnected={isMicConnected}
+            isMicConnecting={isMicConnecting}
+            micLevel={micLevel}
+            micError={micError}
+            isMidiConnected={isMidiConnected}
+            midiError={midiError}
+            loopRange={loopRange}
+            onOpenPortal={() => setIsPortalOpen(true)}
+            onGoHome={handleGoHome}
+            onOpenStudio={handleOpenStudioFromStage}
+            onOpenSongDrawer={() => setIsDrawerOpen(true)}
+            onOpenSettings={() => setIsSettingsOpen(true)}
+            onTogglePlay={handleTogglePlay}
+            onRestart={handleRestart}
+            onActivateOverdrive={handleActivateOverdrive}
+            onToggleMic={handleToggleMic}
+            onToggleTheme={handleToggleTheme}
+            onChangeLevel={(lvl) => setLevel(lvl)}
+          />
 
-        {/* 3. 1:1 Pixel-Aligned 61-Key Revas KB-330 Interactive Keyboard Mirror */}
-        <div className={keyboardHeightClass}>
-          <Keyboard61
-            layout={keyboardLayout}
+          {/* Non-blocking load error notice */}
+          {loadError && (
+            <div className="px-3 py-1.5 bg-amber-500/15 border-b border-amber-400/35 text-amber-200 text-xs flex items-center justify-between">
+              <span>{loadError}</span>
+              <button
+                type="button"
+                onClick={() => setLoadError(null)}
+                className="text-amber-100 underline ml-3 cursor-pointer"
+              >
+                Fechar
+              </button>
+            </div>
+          )}
+
+          {/* Main Performance Stage */}
+          <section className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            {/* 1. Synchronized OSMD Sheet Music Strip (Exact Notehead Playhead Alignment) */}
+            {viewMode !== 'waterfall' && (
+              <div className={sheetHeightClass}>
+                <SheetMusicView
+                  song={song}
+                  currentTimeMsRef={currentTimeMsRef}
+                  isPlaying={isPlaying}
+                  compact={isCompactLandscape}
+                  fullHeight={viewMode === 'sheet'}
+                  loopRange={loopRange}
+                  readingAidMode={readingAidMode}
+                  practiceMode={practiceMode}
+                  isOverdriveActive={scoreState.isOverdriveActive && themeMode === 'arcade'}
+                />
+              </div>
+            )}
+
+            {/* 2. 60fps Guitar Hero Waterfall Highway */}
+            {viewMode !== 'sheet' && (
+              <div className="flex-1 min-h-0 relative">
+                <WaterfallHighway
+                  song={song}
+                  layout={keyboardLayout}
+                  notationMode={notationMode}
+                  themeMode={themeMode}
+                  readingAidMode={readingAidMode}
+                  practiceMode={practiceMode}
+                  waitingMidis={waitingMidis}
+                  isReplaying={isReplaying}
+                  onStopReplay={handleStopReplay}
+                  playbackRate={playbackRate}
+                  isPlaying={isPlaying}
+                  countInBeat={countInBeat}
+                  loopRange={loopRange}
+                  currentTimeMsRef={currentTimeMsRef}
+                  activeMidisRef={activeMidisRef}
+                  scoreStateRef={scoreStateRef}
+                  feedbackQueueRef={feedbackQueueRef}
+                  evaluatedJudgmentsRef={evaluatedJudgmentsRef}
+                  milestoneBanner={visibleBanner}
+                />
+              </div>
+            )}
+
+            {/* 3. 1:1 Pixel-Aligned 61-Key Revas KB-330 Interactive Keyboard Mirror */}
+            <div className={keyboardHeightClass}>
+              <Keyboard61
+                layout={keyboardLayout}
+                notationMode={notationMode}
+                themeMode={themeMode}
+                activeMidis={activeMidis}
+                upcomingTargets={highlightedTargets}
+                recentHitMidis={recentHitMidis}
+                effectiveMultiplier={scoreState.effectiveMultiplier}
+                isOverdriveActive={scoreState.isOverdriveActive && themeMode === 'arcade'}
+                compact={isCompactLandscape}
+                onKeyDown={handleVirtualKeyDown}
+                onKeyUp={handleVirtualKeyUp}
+              />
+            </div>
+          </section>
+
+          {/* Big-Finger Touch Controls Sheet Modal */}
+          <TouchSettingsModal
+            open={isSettingsOpen}
+            totalMeasures={song?.measures.length ?? 1}
+            level={level}
+            playbackRate={playbackRate}
+            practiceMode={practiceMode}
+            audioGuideMode={audioGuideMode}
+            viewMode={viewMode}
+            readingAidMode={readingAidMode}
             notationMode={notationMode}
             themeMode={themeMode}
-            activeMidis={activeMidis}
-            upcomingTargets={highlightedTargets}
-            recentHitMidis={recentHitMidis}
-            effectiveMultiplier={scoreState.effectiveMultiplier}
-            isOverdriveActive={scoreState.isOverdriveActive && themeMode === 'arcade'}
-            compact={isCompactLandscape}
-            onKeyDown={handleVirtualKeyDown}
-            onKeyUp={handleVirtualKeyUp}
+            loopRange={loopRange}
+            isMidiSupported={isMidiSupported}
+            isMidiConnected={isMidiConnected}
+            midiDevices={midiDevices}
+            onChangeLevel={(lvl) => setLevel(lvl)}
+            onChangePlaybackRate={(rate) => setPlaybackRate(rate)}
+            onChangePracticeMode={handleChangePracticeMode}
+            onChangeAudioGuideMode={handleChangeAudioGuideMode}
+            onChangeViewMode={(mode) => setViewMode(mode)}
+            onChangeReadingAidMode={handleChangeReadingAidMode}
+            onToggleNotation={handleToggleNotation}
+            onToggleTheme={handleToggleTheme}
+            onToggleMidi={handleToggleMidi}
+            onApplyLoop={handlePracticeLoop}
+            onClearLoop={handleClearLoop}
+            onClose={() => setIsSettingsOpen(false)}
           />
-        </div>
-      </section>
 
-      {/* Big-Finger Touch Controls Sheet Modal */}
-      <TouchSettingsModal
-        open={isSettingsOpen}
-        totalMeasures={song?.measures.length ?? 1}
-        level={level}
-        playbackRate={playbackRate}
-        practiceMode={practiceMode}
-        audioGuideMode={audioGuideMode}
-        viewMode={viewMode}
-        readingAidMode={readingAidMode}
-        notationMode={notationMode}
-        themeMode={themeMode}
-        loopRange={loopRange}
-        isMidiSupported={isMidiSupported}
-        isMidiConnected={isMidiConnected}
-        midiDevices={midiDevices}
-        onChangeLevel={(lvl) => setLevel(lvl)}
-        onChangePlaybackRate={(rate) => setPlaybackRate(rate)}
-        onChangePracticeMode={handleChangePracticeMode}
-        onChangeAudioGuideMode={handleChangeAudioGuideMode}
-        onChangeViewMode={(mode) => setViewMode(mode)}
-        onChangeReadingAidMode={handleChangeReadingAidMode}
-        onToggleNotation={handleToggleNotation}
-        onToggleTheme={handleToggleTheme}
-        onToggleMidi={handleToggleMidi}
-        onApplyLoop={handlePracticeLoop}
-        onClearLoop={handleClearLoop}
-        onClose={() => setIsSettingsOpen(false)}
-      />
+          {/* 3-Tab Repertoire, 14 Ocarina of Time Songs, Online Search & Saved Compositions */}
+          <SongSelectorDrawer
+            open={isDrawerOpen}
+            seedSongs={SEED_SONGS}
+            customSongs={customSongs}
+            compositions={compositions}
+            personalBests={personalBests}
+            activeSongId={activeSource?.id ?? ''}
+            activeLevel={level}
+            keyboardLayout={keyboardLayout}
+            onSelectSeedSong={loadSeedSong}
+            onSelectCustomSong={handleSelectCustomSong}
+            onSelectComposition={(comp) => void handlePlayCompositionOnStage(comp)}
+            onEditComposition={handleOpenComposition}
+            onDeleteCustomSong={handleDeleteCustomSong}
+            onUploadSongFile={handleUploadSongFile}
+            onImportOnlineBuffer={handleImportOnlineBuffer}
+            onChangeKeyboardLayout={handleChangeKeyboardLayout}
+            onClose={() => setIsDrawerOpen(false)}
+          />
 
-      {/* 6-Note Secret Melody Portal & Profile Creator */}
+          {/* Celebratory Finale, Measure Heatmap A-B Loop & Concert Replay Modal */}
+          <ResultsModal
+            open={showResults}
+            song={song}
+            level={level}
+            themeMode={themeMode}
+            scoreState={scoreState}
+            personalBest={latestResultBest}
+            isNewBest={latestIsNewBest}
+            hasReplay={Boolean(availableReplay && availableReplay.frames.length > 0)}
+            onWatchReplay={handleWatchReplay}
+            onReplay={handleRestart}
+            onPracticeLoop={handlePracticeLoop}
+            onOpenSongDrawer={() => {
+              setShowResults(false);
+              setIsDrawerOpen(true);
+            }}
+            onClose={() => setShowResults(false)}
+          />
+        </main>
+      )}
+
+      {/* 6-Note Secret Melody Portal & Profile Creator (accessible from Hub & Stage!) */}
       <MelodyPortalModal
         open={isPortalOpen}
         profiles={profiles}
@@ -1482,44 +1711,6 @@ export default function PianoTutorStagePage() {
         onEnterFreeMode={handleEnterFreeMode}
         onClose={() => setIsPortalOpen(false)}
       />
-
-      {/* 3-Tab Repertoire, 14 Ocarina of Time Songs & Built-In Online Song Search */}
-      <SongSelectorDrawer
-        open={isDrawerOpen}
-        seedSongs={SEED_SONGS}
-        customSongs={customSongs}
-        personalBests={personalBests}
-        activeSongId={activeSource?.id ?? ''}
-        activeLevel={level}
-        keyboardLayout={keyboardLayout}
-        onSelectSeedSong={loadSeedSong}
-        onSelectCustomSong={handleSelectCustomSong}
-        onDeleteCustomSong={handleDeleteCustomSong}
-        onUploadSongFile={handleUploadSongFile}
-        onImportOnlineBuffer={handleImportOnlineBuffer}
-        onChangeKeyboardLayout={handleChangeKeyboardLayout}
-        onClose={() => setIsDrawerOpen(false)}
-      />
-
-      {/* Celebratory Finale, Measure Heatmap A-B Loop & Concert Replay Modal */}
-      <ResultsModal
-        open={showResults}
-        song={song}
-        level={level}
-        themeMode={themeMode}
-        scoreState={scoreState}
-        personalBest={latestResultBest}
-        isNewBest={latestIsNewBest}
-        hasReplay={Boolean(availableReplay && availableReplay.frames.length > 0)}
-        onWatchReplay={handleWatchReplay}
-        onReplay={handleRestart}
-        onPracticeLoop={handlePracticeLoop}
-        onOpenSongDrawer={() => {
-          setShowResults(false);
-          setIsDrawerOpen(true);
-        }}
-        onClose={() => setShowResults(false)}
-      />
-    </main>
+    </LandscapeGuard>
   );
 }

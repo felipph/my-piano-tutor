@@ -56,6 +56,43 @@ export interface OnlineSongSearchResult {
   creator?: string;
 }
 
+export type TrackInstrument = 'piano' | 'drums' | 'guitar' | 'bass';
+
+/** Beats divisor: 1 = 1/4 (quarter), 2 = 1/8 (eighth), 4 = 1/16 (sixteenth) */
+export type GridSubdivision = 1 | 2 | 4;
+
+export interface CompositionNote {
+  id: string;
+  midiNote: number; // 36..96 (Revas KB-330) or GM drum note when instrument === 'drums'
+  startBeat: number; // 0-based quarter-note beats (continuous float for raw live timing)
+  durationBeats: number; // quarter-note beats (> 0)
+  velocity: number; // 0.0..1.0
+}
+
+export interface CompositionTrack {
+  id: string;
+  name: string;
+  instrument: TrackInstrument;
+  color: string;
+  volume: number; // 0.0..1.0
+  muted: boolean;
+  solo: boolean;
+  notes: CompositionNote[];
+}
+
+export interface CompositionDocument {
+  id: string;
+  profileId: string;
+  title: string;
+  bpm: number; // 50..180
+  timeSignature: { beats: number; beatType: number }; // 4/4, 3/4, 6/8
+  measureCount: number; // minimum 8; auto-expands during live recording
+  gridSubdivision: GridSubdivision;
+  tracks: CompositionTrack[];
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface PlayerProfile {
   id: string;
   name: string;

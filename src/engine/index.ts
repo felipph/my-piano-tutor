@@ -27,3 +27,16 @@ export {
   convertMidiBufferToMusicXml,
   importSongFileToMusicXml,
 } from './file-importers';
+
+export {
+  beatsPerMeasureOf,
+  beatToMs,
+  msToBeat,
+  createEmptyComposition,
+  snapBeat,
+  quantizeNotes,
+  clearNotesInRange,
+  computeRequiredMeasures,
+  compositionToMusicXml,
+  exportCompositionXmlFilename,
+} from './composition-engine';

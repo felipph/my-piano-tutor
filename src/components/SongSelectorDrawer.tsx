@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { PersonalBestEntry } from '@/storage/profile-store';
 import {
+  CompositionDocument,
   DifficultyLevel,
   KeyboardLayoutMode,
   OnlineSongSearchResult,
@@ -32,12 +33,15 @@ export interface SongSelectorDrawerProps {
   open: boolean;
   seedSongs: SeedSongMeta[];
   customSongs: StoredCustomSong[];
+  compositions?: CompositionDocument[];
   personalBests: Record<string, PersonalBestEntry>;
   activeSongId: string;
   activeLevel: DifficultyLevel;
   keyboardLayout: KeyboardLayoutMode;
   onSelectSeedSong: (meta: SeedSongMeta) => void;
   onSelectCustomSong: (song: StoredCustomSong) => void;
+  onSelectComposition?: (doc: CompositionDocument) => void;
+  onEditComposition?: (doc: CompositionDocument) => void;
   onDeleteCustomSong: (songId: string) => void;
   onUploadSongFile: (file: File) => void;
   onImportOnlineBuffer: (
@@ -78,12 +82,15 @@ export const SongSelectorDrawer: React.FC<SongSelectorDrawerProps> = ({
   open,
   seedSongs,
   customSongs,
+  compositions = [],
   personalBests,
   activeSongId,
   activeLevel,
   keyboardLayout,
   onSelectSeedSong,
   onSelectCustomSong,
+  onSelectComposition,
+  onEditComposition,
   onDeleteCustomSong,
   onUploadSongFile,
   onImportOnlineBuffer,
@@ -259,7 +266,9 @@ export const SongSelectorDrawer: React.FC<SongSelectorDrawerProps> = ({
             }`}
           >
             <FolderOpen className="w-4 h-4 text-violet-300 shrink-0" />
-            <span className="truncate">Minha Biblioteca ({customSongs.length})</span>
+            <span className="truncate">
+              Minha Biblioteca ({customSongs.length + compositions.length})
+            </span>
           </button>
         </div>
 
@@ -558,6 +567,83 @@ export const SongSelectorDrawer: React.FC<SongSelectorDrawerProps> = ({
                   Salvo automaticamente no seu perfil · compatível com MuseScore, NinSheetMusic e BitMidi.
                 </p>
               </div>
+
+              {/* Saved Compositions Created in the Studio */}
+              {compositions.length > 0 && (
+                <section className="space-y-2.5">
+                  <h3 className="font-display text-xs font-bold uppercase tracking-wider text-violet-300">
+                    🎼 Minhas Composições ({compositions.length})
+                  </h3>
+                  <div className="space-y-2.5">
+                    {compositions.map((comp) => {
+                      const isSelected = comp.id === activeSongId;
+                      const best = getBestFor(comp.id);
+                      const noteCount = comp.tracks.reduce((sum, t) => sum + t.notes.length, 0);
+                      return (
+                        <div
+                          key={comp.id}
+                          className={`rounded-2xl border transition flex items-center justify-between gap-3 p-3 ${
+                            isSelected
+                              ? 'bg-slate-800/95 border-violet-400/80'
+                              : 'bg-slate-900/75 hover:bg-slate-800/75 border-slate-800'
+                          }`}
+                        >
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 font-display text-[11px] font-bold">
+                                AUTORAL
+                              </span>
+                              <span className="font-display font-extrabold text-sm sm:text-base text-white truncate">
+                                {comp.title}
+                              </span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-2.5 text-xs font-mono-num text-slate-400">
+                              <span>{comp.bpm} BPM</span>
+                              <span>
+                                {comp.timeSignature.beats}/{comp.timeSignature.beatType}
+                              </span>
+                              <span>{noteCount} notas</span>
+                              {best && (
+                                <span className="inline-flex items-center gap-1 text-amber-300 font-bold">
+                                  <Trophy className="w-3 h-3" />
+                                  {best.rank} · {best.score.toLocaleString('pt-BR')}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {onEditComposition && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onEditComposition(comp);
+                                  onClose();
+                                }}
+                                className="min-h-[46px] px-3 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/50 text-violet-100 font-display text-sm font-bold cursor-pointer"
+                              >
+                                Editar
+                              </button>
+                            )}
+                            {onSelectComposition && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSelectComposition(comp);
+                                  onClose();
+                                }}
+                                className="min-h-[46px] px-4 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-100 font-display text-sm font-bold cursor-pointer"
+                              >
+                                Jogar
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
 
               {/* Saved Custom & Downloaded Songs */}
               {customSongs.length > 0 ? (

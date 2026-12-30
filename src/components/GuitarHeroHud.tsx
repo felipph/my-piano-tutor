@@ -3,10 +3,12 @@
 import React from 'react';
 import {
   Flame,
+  Home,
   KeyRound,
   Library,
   Mic,
   MicOff,
+  Music4,
   Pause,
   Play,
   RotateCcw,
@@ -44,6 +46,8 @@ export interface GuitarHeroHudProps {
   midiError: string | null;
   loopRange: LoopRange | null;
   onOpenPortal: () => void;
+  onGoHome: () => void;
+  onOpenStudio: () => void;
   onOpenSongDrawer: () => void;
   onOpenSettings: () => void;
   onTogglePlay: () => void;
@@ -72,6 +76,8 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
   midiError,
   loopRange,
   onOpenPortal,
+  onGoHome,
+  onOpenStudio,
   onOpenSongDrawer,
   onOpenSettings,
   onTogglePlay,
@@ -124,12 +130,33 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
     >
       {/* SINGLE SPACIOUS FINGER-FIRST TOP BAR (min-h-[58px], all buttons >= 44px, zero overflow!) */}
       <div className="min-h-[58px] px-2 sm:px-3 py-1.5 flex items-center justify-between gap-1.5 sm:gap-2.5 overflow-hidden">
-        {/* LEFT: Profile Portal + Song & Online Search + Big Play/Pause + Restart */}
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink">
+        {/* LEFT: Home + Studio + Profile Portal + Song Search + Play/Pause + Restart */}
+        <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 shrink">
+          <button
+            type="button"
+            onClick={onGoHome}
+            className="min-h-[44px] min-w-[44px] rounded-xl bg-slate-800/90 hover:bg-slate-700/90 border border-slate-700/85 text-slate-100 transition cursor-pointer flex items-center justify-center shrink-0"
+            title="Voltar ao Início (Home Hub)"
+            aria-label="Início"
+          >
+            <Home className="w-[18px] h-[18px] text-cyan-300" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenStudio}
+            className="min-h-[44px] min-w-[44px] px-2.5 rounded-xl bg-violet-500/18 hover:bg-violet-500/28 border border-violet-400/55 text-violet-100 font-display text-sm font-bold transition cursor-pointer flex items-center justify-center gap-1.5 shrink-0"
+            title="Abrir Estúdio de Composição"
+            aria-label="Estúdio de Composição"
+          >
+            <Music4 className="w-[18px] h-[18px] text-violet-300 shrink-0" />
+            <span className="hidden xl:inline">Compor</span>
+          </button>
+
           <button
             type="button"
             onClick={onOpenPortal}
-            className={`min-h-[44px] min-w-[44px] px-3 rounded-xl border font-display text-sm font-bold transition cursor-pointer flex items-center justify-center gap-1.5 shrink-0 ${
+            className={`hidden sm:flex min-h-[44px] min-w-[44px] px-2.5 rounded-xl border font-display text-sm font-bold transition cursor-pointer items-center justify-center gap-1.5 shrink-0 ${
               activeProfile
                 ? 'bg-emerald-500/18 border-emerald-400/55 text-emerald-100 hover:bg-emerald-500/25'
                 : 'bg-slate-800/90 border-slate-700/85 text-slate-100 hover:bg-slate-700/85'
@@ -146,9 +173,6 @@ export const GuitarHeroHud: React.FC<GuitarHeroHudProps> = ({
             ) : (
               <KeyRound className="w-[18px] h-[18px] text-amber-300 shrink-0" />
             )}
-            <span className="hidden xl:inline max-w-[96px] truncate">
-              {activeProfile ? activeProfile.name : 'Portal'}
-            </span>
           </button>
 
           <button

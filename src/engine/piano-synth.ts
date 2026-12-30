@@ -135,6 +135,25 @@ export class PianoSynth {
     osc.stop(now + 0.08);
   }
 
+  playStudioClick(accent = false): void {
+    if (this.muted) {
+      return;
+    }
+    const ctx = this.ensureContext();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = accent ? 'triangle' : 'sine';
+    osc.frequency.setValueAtTime(accent ? 3400 : 2600, now);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(accent ? 0.16 : 0.1, now + 0.002);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.022);
+    osc.connect(gain);
+    gain.connect(this.masterGain!);
+    osc.start(now);
+    osc.stop(now + 0.024);
+  }
+
   setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.audioContext) {

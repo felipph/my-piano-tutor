@@ -49,10 +49,12 @@ jobs:
         run: pnpm build
 
   deploy-production:
-    name: Deploy Production (Vercel)
+    name: Tag Release & Deploy Production (Vercel)
     needs: quality
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
       VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
@@ -60,11 +62,27 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Ensure Git Release Tag for package.json version
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v${VERSION}"
+          if git rev-parse "$TAG" >/dev/null 2>&1; then
+            echo "🏷️ Tag $TAG já existe no repositório."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$TAG" -m "Release $TAG"
+            git push origin "$TAG"
+            echo "🏷️ Tag $TAG criada e publicada automaticamente!"
+          fi
 
       - name: Deploy via Vercel CLI (when VERCEL_TOKEN secret is configured)
         run: |

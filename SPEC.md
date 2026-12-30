@@ -235,3 +235,8 @@ O roadmap foi dividido em **4 fases incrementais**, garantindo que já no final 
 1. **Dispositivo Alvo:** **Tablet Android e Celular Android** (foco em PWA *Fullscreen Landscape*, `Screen Wake Lock API` para a tela nunca apagar durante a música, performance 60fps em GPU mobile e layout adaptativo para a altura reduzida do celular na horizontal).
 2. **Hardware Musical:** **Revas KB-330** (chancela Roland Brasil) — **61 teclas sensitivas (`C2` a `C7`, 5 oitavas)**, alto-falantes estéreo 2x10W (ótimo volume limpo para o microfone na Fase 1) e porta **USB-MIDI** (compatível nativamente com Chrome no Android via cabo USB-B/USB-C OTG para a Fase 4).
 3. **Notação Musical:** Padrão **`C - D - E - F - G - A - B`**, com chaveamento instantâneo na interface para **`Dó - Ré - Mi - Fá - Sol - Lá - Si`**.
+
+---
+
+## 8. Expansão: Estúdio de Composições Próprias
+A especificação completa da nova feature de **Composições Próprias** (Home Hub `Tocar` vs. `Compor`, Piano Roll Touch Horizontal, gravação ao vivo via Mic/USB-MIDI/Touch, arraste e quantização não-destrutiva, botão *"Jogar Minha Música no Palco"* e roadmap até a **Banda Multi-Trilhas** com Teclado, Bateria, Guitarra e Baixo) está documentada em [COMPOSITION-SPEC.md](./COMPOSITION-SPEC.md).

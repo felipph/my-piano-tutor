@@ -1,4 +1,5 @@
 import type {
+  CompositionDocument,
   ConcertReplayRecord,
   DifficultyLevel,
   PerformanceRank,
@@ -31,19 +32,21 @@ export interface PersonalBestEntry {
 }
 
 const DB_NAME = 'my-piano-tutor-v2';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const ACTIVE_PROFILE_KEY = 'mpt_active_profile';
 
 const STORE_PROFILES = 'profiles';
 const STORE_CUSTOM_SONGS = 'customSongs';
 const STORE_PERSONAL_BESTS = 'personalBests';
 const STORE_REPLAYS = 'replays';
+const STORE_COMPOSITIONS = 'compositions';
 
 type StoreName =
   | typeof STORE_PROFILES
   | typeof STORE_CUSTOM_SONGS
   | typeof STORE_PERSONAL_BESTS
-  | typeof STORE_REPLAYS;
+  | typeof STORE_REPLAYS
+  | typeof STORE_COMPOSITIONS;
 
 interface ReplaySlot {
   key: string;
@@ -54,6 +57,7 @@ const memoryProfiles = new Map<string, PlayerProfile>();
 const memoryCustomSongs = new Map<string, StoredCustomSong>();
 const memoryPersonalBests = new Map<string, PersonalBestEntry>();
 const memoryReplays = new Map<string, ConcertReplayRecord>();
+const memoryCompositions = new Map<string, CompositionDocument>();
 
 let memoryActiveProfileId: string | null = null;
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -100,6 +104,10 @@ function openDatabase(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_REPLAYS)) {
         db.createObjectStore(STORE_REPLAYS, { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains(STORE_COMPOSITIONS)) {
+        const compositions = db.createObjectStore(STORE_COMPOSITIONS, { keyPath: 'id' });
+        compositions.createIndex('profileId', 'profileId');
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -321,4 +329,84 @@ export async function getBestConcertReplay(
   }
   const slot = await idbGet<ReplaySlot>(STORE_REPLAYS, key);
   return slot?.replay ?? null;
+}
+
+function cloneComposition(doc: CompositionDocument): CompositionDocument {
+  return structuredClone(doc);
+}
+
+function freshCompositionId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+async function readAllCompositions(): Promise<CompositionDocument[]> {
+  if ((await ensureBackend()) === 'memory') {
+    return [...memoryCompositions.values()].map(cloneComposition);
+  }
+  const docs = await idbGetAll<CompositionDocument>(STORE_COMPOSITIONS);
+  return docs.map(cloneComposition);
+}
+
+export async function listCompositions(profileId: string): Promise<CompositionDocument[]> {
+  const docs = await readAllCompositions();
+  return docs
+    .filter((doc) => doc.profileId === profileId)
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export async function getCompositionById(compositionId: string): Promise<CompositionDocument | null> {
+  if ((await ensureBackend()) === 'memory') {
+    const doc = memoryCompositions.get(compositionId);
+    return doc ? cloneComposition(doc) : null;
+  }
+  const doc = await idbGet<CompositionDocument>(STORE_COMPOSITIONS, compositionId);
+  return doc ? cloneComposition(doc) : null;
+}
+
+export async function saveComposition(doc: CompositionDocument): Promise<void> {
+  const stored = cloneComposition({
+    ...doc,
+    updatedAt: doc.updatedAt || Date.now(),
+  });
+  if ((await ensureBackend()) === 'memory') {
+    memoryCompositions.set(stored.id, stored);
+    return;
+  }
+  await idbPut(STORE_COMPOSITIONS, stored);
+}
+
+export async function deleteComposition(compositionId: string): Promise<void> {
+  if ((await ensureBackend()) === 'memory') {
+    memoryCompositions.delete(compositionId);
+    return;
+  }
+  await idbDelete(STORE_COMPOSITIONS, compositionId);
+}
+
+export async function duplicateComposition(compositionId: string): Promise<CompositionDocument | null> {
+  const original = await getCompositionById(compositionId);
+  if (!original) return null;
+
+  const now = Date.now();
+  const copy: CompositionDocument = {
+    ...cloneComposition(original),
+    id: freshCompositionId('composition'),
+    title: `${original.title} (Cópia)`,
+    createdAt: now,
+    updatedAt: now,
+    tracks: original.tracks.map((track) => ({
+      ...track,
+      id: freshCompositionId('track'),
+      notes: track.notes.map((note) => ({
+        ...note,
+        id: freshCompositionId('note'),
+      })),
+    })),
+  };
+
+  await saveComposition(copy);
+  return cloneComposition(copy);
 }
