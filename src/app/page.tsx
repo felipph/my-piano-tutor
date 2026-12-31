@@ -5,6 +5,7 @@ import { SEED_SONGS } from '@/data/seed-songs';
 import {
   compositionToMusicXml,
   createEmptyComposition,
+  forkMusicXmlToComposition,
   importSongFileToMusicXml,
   MicInputAdapter,
   NoteEventBus,
@@ -105,6 +106,7 @@ export default function PianoTutorStagePage() {
   const [appScreen, setAppScreen] = useState<AppScreen>('hub');
   const [compositions, setCompositions] = useState<CompositionDocument[]>([]);
   const [activeComposition, setActiveComposition] = useState<CompositionDocument | null>(null);
+  const [forkingSongId, setForkingSongId] = useState<string | null>(null);
 
   // Phase 2 Profile & Portal state
   const [profiles, setProfiles] = useState<PlayerProfile[]>([]);
@@ -1391,11 +1393,73 @@ export default function PianoTutorStagePage() {
     setShowResults(false);
     setActiveSource({
       id: doc.id,
-      subtitleOverride: 'Composição Própria',
+      subtitleOverride: doc.forkedFrom
+        ? `Cópia de ${doc.forkedFrom.title}`
+        : 'Composição Própria',
       xmlText,
     });
     setAppScreen('stage');
   }, []);
+
+  // Fork Any Existing Song into an Editable Two-Hand Composition in IndexedDB & Open Studio!
+  const handleForkXmlToStudio = useCallback(
+    async (xmlText: string, sourceSongId: string, titleOverride?: string) => {
+      setLoadError(null);
+      setForkingSongId(sourceSongId);
+      try {
+        const forked = forkMusicXmlToComposition(xmlText, {
+          profileId: effectiveProfileIdRef.current,
+          sourceSongId,
+          titleOverride,
+          layout: keyboardLayout,
+        });
+        await saveComposition(forked);
+        setCompositions((prev) => [forked, ...prev.filter((c) => c.id !== forked.id)]);
+        setActiveComposition(forked);
+        setIsDrawerOpen(false);
+        setIsSettingsOpen(false);
+        setShowResults(false);
+        setIsPlaying(false);
+        setCountInBeat(null);
+        setAppScreen('studio');
+      } catch (err) {
+        console.error('Failed to fork song into Studio:', err);
+        setLoadError('Não foi possível criar uma cópia editável desta música.');
+      } finally {
+        setForkingSongId(null);
+      }
+    },
+    [keyboardLayout],
+  );
+
+  const handleForkSeedSong = useCallback(
+    async (meta: SeedSongMeta) => {
+      setForkingSongId(meta.id);
+      try {
+        const res = await fetch(meta.xmlUrl);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const xmlText = await res.text();
+        await handleForkXmlToStudio(xmlText, meta.id, meta.title);
+      } catch (err) {
+        console.error('Failed to fetch seed song for fork:', err);
+        setLoadError(`Não foi possível carregar "${meta.title}" para criar cópia.`);
+        setForkingSongId(null);
+      }
+    },
+    [handleForkXmlToStudio],
+  );
+
+  const handleForkCustomSong = useCallback(
+    async (custom: StoredCustomSong) => {
+      await handleForkXmlToStudio(custom.xmlText, custom.id, custom.title);
+    },
+    [handleForkXmlToStudio],
+  );
+
+  const handleForkCurrentStageSong = useCallback(async () => {
+    if (!activeSource) return;
+    await handleForkXmlToStudio(activeSource.xmlText, activeSource.id, song?.title);
+  }, [activeSource, song?.title, handleForkXmlToStudio]);
 
   // Global keyboard shortcuts (Stage only)
   useEffect(() => {
@@ -1625,6 +1689,7 @@ export default function PianoTutorStagePage() {
           <TouchSettingsModal
             open={isSettingsOpen}
             totalMeasures={song?.measures.length ?? 1}
+            currentSongTitle={song?.title}
             level={level}
             playbackRate={playbackRate}
             practiceMode={practiceMode}
@@ -1648,6 +1713,9 @@ export default function PianoTutorStagePage() {
             onToggleMidi={handleToggleMidi}
             onApplyLoop={handlePracticeLoop}
             onClearLoop={handleClearLoop}
+            onForkCurrentSong={
+              activeSource ? () => void handleForkCurrentStageSong() : undefined
+            }
             onClose={() => setIsSettingsOpen(false)}
           />
 
@@ -1663,6 +1731,9 @@ export default function PianoTutorStagePage() {
             keyboardLayout={keyboardLayout}
             onSelectSeedSong={loadSeedSong}
             onSelectCustomSong={handleSelectCustomSong}
+            onForkSeedSong={(meta) => void handleForkSeedSong(meta)}
+            onForkCustomSong={(custom) => void handleForkCustomSong(custom)}
+            forkingSongId={forkingSongId}
             onSelectComposition={(comp) => void handlePlayCompositionOnStage(comp)}
             onEditComposition={handleOpenComposition}
             onDeleteCustomSong={handleDeleteCustomSong}

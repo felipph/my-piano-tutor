@@ -6,6 +6,7 @@ import {
   Compass,
   Flame,
   Gauge,
+  GitFork,
   LayoutPanelTop,
   Minus,
   Music,
@@ -34,6 +35,7 @@ import { LoopRange } from './WaterfallHighway';
 export interface TouchSettingsModalProps {
   open: boolean;
   totalMeasures: number;
+  currentSongTitle?: string;
   level: DifficultyLevel;
   playbackRate: number;
   practiceMode: PracticePlayMode;
@@ -57,6 +59,7 @@ export interface TouchSettingsModalProps {
   onToggleMidi: () => void;
   onApplyLoop: (range: LoopRange) => void;
   onClearLoop: () => void;
+  onForkCurrentSong?: () => void;
   onClose: () => void;
 }
 
@@ -74,6 +77,7 @@ const LEVEL_CARDS: Array<{
 export const TouchSettingsModal: React.FC<TouchSettingsModalProps> = ({
   open,
   totalMeasures,
+  currentSongTitle,
   level,
   playbackRate,
   practiceMode,
@@ -97,6 +101,7 @@ export const TouchSettingsModal: React.FC<TouchSettingsModalProps> = ({
   onToggleMidi,
   onApplyLoop,
   onClearLoop,
+  onForkCurrentSong,
   onClose,
 }) => {
   const maxMeasure = Math.max(1, totalMeasures);
@@ -604,6 +609,23 @@ export const TouchSettingsModal: React.FC<TouchSettingsModalProps> = ({
               />
             </button>
           </div>
+
+          {/* 7. Fork / Edit Copy of Current Song into Composition Studio */}
+          {onForkCurrentSong && (
+            <section className="pt-1">
+              <button
+                type="button"
+                onClick={onForkCurrentSong}
+                className="w-full min-h-[52px] px-4 py-3 rounded-2xl bg-gradient-to-r from-violet-500/20 via-fuchsia-500/15 to-cyan-500/20 hover:from-violet-500/30 hover:to-cyan-500/30 border border-violet-400/55 text-violet-100 font-display text-sm sm:text-base font-extrabold transition cursor-pointer flex items-center justify-center gap-2.5 shadow-[0_0_20px_rgba(139,92,246,0.16)]"
+              >
+                <GitFork className="w-5 h-5 text-violet-300 shrink-0" />
+                <span className="truncate">
+                  🍴 Fazer Fork / Editar Cópia no Estúdio
+                  {currentSongTitle ? ` (${currentSongTitle})` : ''}
+                </span>
+              </button>
+            </section>
+          )}
         </div>
 
         {/* Footer Confirm Button */}

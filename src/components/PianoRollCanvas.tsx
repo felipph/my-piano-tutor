@@ -24,6 +24,8 @@ export interface LiveRecordingNote {
 
 export interface PianoRollCanvasProps {
   notes: CompositionNote[];
+  ghostNotes?: Array<{ note: CompositionNote; color: string }>;
+  trackColor?: string;
   timeSignature: { beats: number; beatType: number };
   measureCount: number;
   gridSubdivision: GridSubdivision;
@@ -109,6 +111,8 @@ function drawRoundedRect(
 
 export const PianoRollCanvas: React.FC<PianoRollCanvasProps> = ({
   notes,
+  ghostNotes = [],
+  trackColor = '#22d3ee',
   timeSignature,
   measureCount,
   gridSubdivision,
@@ -141,6 +145,8 @@ export const PianoRollCanvas: React.FC<PianoRollCanvasProps> = ({
 
   const propsRef = useRef({
     notes,
+    ghostNotes,
+    trackColor,
     timeSignature,
     measureCount,
     gridSubdivision,
@@ -155,6 +161,8 @@ export const PianoRollCanvas: React.FC<PianoRollCanvasProps> = ({
   });
   propsRef.current = {
     notes,
+    ghostNotes,
+    trackColor,
     timeSignature,
     measureCount,
     gridSubdivision,
@@ -210,6 +218,8 @@ export const PianoRollCanvas: React.FC<PianoRollCanvasProps> = ({
       const { width, height } = sizeRef.current;
       const {
         notes: curNotes,
+        ghostNotes: curGhostNotes,
+        trackColor: curTrackColor,
         timeSignature: ts,
         measureCount: mCount,
         gridSubdivision: subdiv,
@@ -319,7 +329,41 @@ export const PianoRollCanvas: React.FC<PianoRollCanvasProps> = ({
         }
       }
 
-      // 4. Committed Composition Notes
+      // 3.5 Ghost Reference Bars from Non-Active Track(s) (e.g., Left Hand while editing Right Hand)
+      if (curGhostNotes.length > 0) {
+        ctx.save();
+        for (const ghost of curGhostNotes) {
+          const gn = ghost.note;
+          if (gn.midiNote < lowMidi || gn.midiNote > topMidi) continue;
+          const x = KEY_RULER_WIDTH + gn.startBeat * pxPerBeat - scrollX;
+          const w = Math.max(8, gn.durationBeats * pxPerBeat);
+          if (x + w < KEY_RULER_WIDTH - 4 || x > width + 4) continue;
+
+          const rowIdx = topMidi - gn.midiNote;
+          const y = TIME_RULER_HEIGHT + rowIdx * rowH + 2;
+          const h = Math.max(6, rowH - 4);
+
+          drawRoundedRect(ctx, x, y, w, h, 4);
+          ctx.globalAlpha = 0.24;
+          ctx.fillStyle = ghost.color || '#a78bfa';
+          ctx.fill();
+
+          ctx.globalAlpha = 0.45;
+          ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = ghost.color || '#a78bfa';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        ctx.restore();
+      }
+
+      // 4. Committed Composition Notes (Active Track)
+      const isLeftVioletTrack =
+        curTrackColor.toLowerCase().includes('a78bfa') ||
+        curTrackColor.toLowerCase().includes('8b5cf6') ||
+        curTrackColor.toLowerCase().includes('c084fc');
+
       for (const note of curNotes) {
         if (note.midiNote < lowMidi || note.midiNote > topMidi) continue;
         const x = KEY_RULER_WIDTH + note.startBeat * pxPerBeat - scrollX;
@@ -338,21 +382,36 @@ export const PianoRollCanvas: React.FC<PianoRollCanvasProps> = ({
         ctx.save();
         drawRoundedRect(ctx, x, y, w, h, 5);
         const grad = ctx.createLinearGradient(x, y, x + w, y);
-        if (isPlayheadOver) {
-          grad.addColorStop(0, '#67e8f9');
-          grad.addColorStop(1, '#34d399');
-        } else if (isSel) {
-          grad.addColorStop(0, '#38bdf8');
-          grad.addColorStop(1, '#22d3ee');
+        if (isLeftVioletTrack) {
+          if (isPlayheadOver) {
+            grad.addColorStop(0, '#e879f9');
+            grad.addColorStop(1, '#fbbf24');
+          } else if (isSel) {
+            grad.addColorStop(0, '#c084fc');
+            grad.addColorStop(1, '#f59e0b');
+          } else {
+            grad.addColorStop(0, '#8b5cf6');
+            grad.addColorStop(1, '#d97706');
+          }
         } else {
-          grad.addColorStop(0, '#0891b2');
-          grad.addColorStop(1, '#10b981');
+          if (isPlayheadOver) {
+            grad.addColorStop(0, '#67e8f9');
+            grad.addColorStop(1, '#34d399');
+          } else if (isSel) {
+            grad.addColorStop(0, '#38bdf8');
+            grad.addColorStop(1, '#22d3ee');
+          } else {
+            grad.addColorStop(0, '#0891b2');
+            grad.addColorStop(1, '#10b981');
+          }
         }
         ctx.fillStyle = grad;
         if (isSel || isPlayheadOver) {
-          ctx.shadowColor = isPlayheadOver
-            ? 'rgba(52, 211, 153, 0.75)'
-            : 'rgba(56, 189, 248, 0.7)';
+          ctx.shadowColor = isLeftVioletTrack
+            ? 'rgba(192, 132, 252, 0.75)'
+            : isPlayheadOver
+              ? 'rgba(52, 211, 153, 0.75)'
+              : 'rgba(56, 189, 248, 0.7)';
           ctx.shadowBlur = 10;
         }
         ctx.fill();

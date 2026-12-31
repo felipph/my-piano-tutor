@@ -6,6 +6,7 @@ import {
   Clock,
   Download,
   FolderOpen,
+  GitFork,
   Globe,
   Keyboard,
   Loader2,
@@ -40,6 +41,9 @@ export interface SongSelectorDrawerProps {
   keyboardLayout: KeyboardLayoutMode;
   onSelectSeedSong: (meta: SeedSongMeta) => void;
   onSelectCustomSong: (song: StoredCustomSong) => void;
+  onForkSeedSong?: (meta: SeedSongMeta) => void;
+  onForkCustomSong?: (song: StoredCustomSong) => void;
+  forkingSongId?: string | null;
   onSelectComposition?: (doc: CompositionDocument) => void;
   onEditComposition?: (doc: CompositionDocument) => void;
   onDeleteCustomSong: (songId: string) => void;
@@ -89,6 +93,9 @@ export const SongSelectorDrawer: React.FC<SongSelectorDrawerProps> = ({
   keyboardLayout,
   onSelectSeedSong,
   onSelectCustomSong,
+  onForkSeedSong,
+  onForkCustomSong,
+  forkingSongId = null,
   onSelectComposition,
   onEditComposition,
   onDeleteCustomSong,
@@ -302,17 +309,26 @@ export const SongSelectorDrawer: React.FC<SongSelectorDrawerProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {filteredSeedSongs.map((meta) => {
                   const isSelected = meta.id === activeSongId;
+                  const isForking = forkingSongId === meta.id;
                   const best = getBestFor(meta.id);
 
                   return (
-                    <button
+                    <div
                       key={meta.id}
-                      type="button"
                       onClick={() => {
                         onSelectSeedSong(meta);
                         onClose();
                       }}
-                      className={`min-h-[80px] w-full text-left rounded-2xl p-3.5 border transition cursor-pointer relative overflow-hidden ${
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onSelectSeedSong(meta);
+                          onClose();
+                        }
+                      }}
+                      className={`min-h-[84px] w-full text-left rounded-2xl p-3.5 border transition cursor-pointer relative overflow-hidden flex flex-col justify-between gap-2.5 ${
                         isSelected
                           ? 'bg-slate-800/95 border-cyan-400/80 shadow-[0_0_24px_rgba(34,211,238,0.18)]'
                           : 'bg-slate-900/75 hover:bg-slate-800/80 border-slate-800'
@@ -331,7 +347,7 @@ export const SongSelectorDrawer: React.FC<SongSelectorDrawerProps> = ({
                           <div className="text-xs text-slate-400 truncate mt-0.5">
                             {meta.baseDifficultyLabel}
                           </div>
-                          <div className="mt-2 flex flex-wrap items-center gap-2.5 text-xs font-mono-num text-slate-300">
+                          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs font-mono-num text-slate-300">
                             <span className="flex items-center gap-1">
                               <Clock className="w-3.5 h-3.5 text-cyan-400" />
                               {meta.bpm} BPM
@@ -354,7 +370,29 @@ export const SongSelectorDrawer: React.FC<SongSelectorDrawerProps> = ({
                           </span>
                         )}
                       </div>
-                    </button>
+
+                      {onForkSeedSong && (
+                        <div className="pl-2.5 flex items-center justify-end">
+                          <button
+                            type="button"
+                            disabled={forkingSongId !== null}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onForkSeedSong(meta);
+                            }}
+                            className="min-h-[44px] px-3 rounded-xl bg-violet-500/18 hover:bg-violet-500/30 disabled:opacity-50 border border-violet-400/50 text-violet-100 font-display text-xs sm:text-sm font-bold flex items-center gap-1.5 transition cursor-pointer"
+                            title="Criar uma cópia editável no Estúdio sem alterar a original"
+                          >
+                            {isForking ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <GitFork className="w-4 h-4 text-violet-300" />
+                            )}
+                            <span>{isForking ? 'Copiando...' : 'Editar Cópia'}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -589,7 +627,7 @@ export const SongSelectorDrawer: React.FC<SongSelectorDrawerProps> = ({
                           }`}
                         >
                           <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 font-display text-[11px] font-bold">
                                 AUTORAL
                               </span>
@@ -597,6 +635,13 @@ export const SongSelectorDrawer: React.FC<SongSelectorDrawerProps> = ({
                                 {comp.title}
                               </span>
                             </div>
+                            {comp.forkedFrom && (
+                              <div className="mt-1 inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full bg-violet-500/15 border border-violet-400/40 text-violet-200 font-display text-[10px] font-semibold">
+                                <span className="truncate">
+                                  🍴 Cópia de {comp.forkedFrom.title}
+                                </span>
+                              </div>
+                            )}
                             <div className="mt-1 flex flex-wrap items-center gap-2.5 text-xs font-mono-num text-slate-400">
                               <span>{comp.bpm} BPM</span>
                               <span>
@@ -691,14 +736,33 @@ export const SongSelectorDrawer: React.FC<SongSelectorDrawerProps> = ({
                             </div>
                           </button>
 
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap justify-end">
+                            {onForkCustomSong && (
+                              <button
+                                type="button"
+                                disabled={forkingSongId !== null}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onForkCustomSong(item);
+                                }}
+                                className="min-h-[44px] px-3 rounded-xl bg-violet-500/18 hover:bg-violet-500/30 disabled:opacity-50 border border-violet-400/50 text-violet-100 font-display text-xs sm:text-sm font-bold flex items-center gap-1.5 transition cursor-pointer"
+                                title="Criar uma cópia editável no Estúdio sem alterar a original"
+                              >
+                                {forkingSongId === item.id ? (
+                                  <Loader2 className="w-4 h-4 animate-spin" />
+                                ) : (
+                                  <GitFork className="w-4 h-4 text-violet-300" />
+                                )}
+                                <span className="hidden sm:inline">Editar Cópia</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => {
                                 onSelectCustomSong(item);
                                 onClose();
                               }}
-                              className="min-h-[46px] px-4 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-100 font-display text-sm font-bold cursor-pointer"
+                              className="min-h-[44px] px-4 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-100 font-display text-sm font-bold cursor-pointer"
                             >
                               Tocar
                             </button>
@@ -707,7 +771,7 @@ export const SongSelectorDrawer: React.FC<SongSelectorDrawerProps> = ({
                               onClick={() => onDeleteCustomSong(item.id)}
                               title="Remover música da biblioteca"
                               aria-label={`Remover ${item.title}`}
-                              className="min-h-[46px] min-w-[46px] rounded-xl bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-amber-200 flex items-center justify-center transition cursor-pointer"
+                              className="min-h-[44px] min-w-[44px] rounded-xl bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-amber-200 flex items-center justify-center transition cursor-pointer"
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>

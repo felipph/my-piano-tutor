@@ -3,7 +3,10 @@ import type {
   CompositionNote,
   CompositionTrack,
   GridSubdivision,
+  KeyboardLayoutMode,
+  ScoreNote,
 } from '@/types/music';
+import { parseMusicXmlToSong } from './musicxml-parser';
 
 const XML_DIVISIONS = 4;
 const STANDARD_DURATIONS = [16, 12, 8, 6, 4, 3, 2, 1] as const;
@@ -95,21 +98,56 @@ function decomposeDuration(divisions: number): number[] {
   return chunks;
 }
 
-function collectAudibleNotes(tracks: CompositionTrack[]): CompositionNote[] {
-  const hasSolo = tracks.some((track) => track.solo);
-  const audible = tracks.filter((track) => (hasSolo ? track.solo && !track.muted : !track.muted));
-  return audible.flatMap((track) => track.notes.map(cloneNote));
+interface StaffedNote extends CompositionNote {
+  staff?: 1 | 2;
 }
 
-function quantizeForXml(notes: CompositionNote[]): QuantizedNote[] {
+function collectAudibleNotes(tracks: CompositionTrack[]): StaffedNote[] {
+  const hasSolo = tracks.some((track) => track.solo);
+  const audible = tracks.filter((track) => (hasSolo ? track.solo && !track.muted : !track.muted));
+  return audible.flatMap((track) =>
+    track.notes.map((note) => ({
+      ...cloneNote(note),
+      ...(track.staff === 1 || track.staff === 2 ? { staff: track.staff } : {}),
+    })),
+  );
+}
+
+function staffForNote(note: StaffedNote): 1 | 2 {
+  if (note.staff === 1 || note.staff === 2) {
+    return note.staff;
+  }
+  return Math.round(note.midiNote) >= 60 ? 1 : 2;
+}
+
+function quantizeForXml(notes: StaffedNote[]): QuantizedNote[] {
   return notes
     .filter((note) => Number.isFinite(note.startBeat) && Number.isFinite(note.durationBeats))
     .map((note) => ({
       midiNote: Math.round(note.midiNote),
       startDiv: Math.max(0, Math.round(note.startBeat * XML_DIVISIONS)),
       durationDiv: Math.max(1, Math.round(note.durationBeats * XML_DIVISIONS)),
-      staff: (Math.round(note.midiNote) >= 60 ? 1 : 2) as 1 | 2,
+      staff: staffForNote(note),
     }));
+}
+
+function scoreNoteToCompositionNote(note: ScoreNote, bpm: number, index: number): CompositionNote {
+  return {
+    id: `fork-${index}-${Math.random().toString(36).slice(2, 9)}`,
+    midiNote: note.midiNote,
+    startBeat: Math.max(0, Math.round(msToBeat(note.startTimeMs, bpm) * 1000) / 1000),
+    durationBeats: Math.max(0.25, Math.round(msToBeat(note.durationMs, bpm) * 1000) / 1000),
+    velocity: note.velocity,
+  };
+}
+
+function inferGridSubdivision(notes: CompositionNote[]): GridSubdivision {
+  const hasSixteenth = notes.some((note) => {
+    const startOffGrid = Math.abs(note.startBeat * 2 - Math.round(note.startBeat * 2)) > 0.08;
+    const durationOffGrid = Math.abs(note.durationBeats * 2 - Math.round(note.durationBeats * 2)) > 0.08;
+    return startOffGrid || durationOffGrid;
+  });
+  return hasSixteenth ? 4 : 2;
 }
 
 function groupChords(notes: QuantizedNote[]): Array<Omit<ChordEvent, 'voice' | 'tieStart' | 'tieStop'>> {
@@ -497,6 +535,75 @@ export function compositionToMusicXml(doc: CompositionDocument): string {
     `<part id="P1">${measuresXml.join('')}</part>`,
     '</score-partwise>',
   ].join('');
+}
+
+export function forkMusicXmlToComposition(
+  xmlText: string,
+  options: {
+    profileId: string;
+    sourceSongId: string;
+    titleOverride?: string;
+    layout?: KeyboardLayoutMode;
+  },
+): CompositionDocument {
+  const song = parseMusicXmlToSong(xmlText, {
+    id: options.sourceSongId,
+    level: 4,
+    layout: options.layout ?? '61-key',
+  });
+  const baseTitle = options.titleOverride?.trim() || song.title || 'Música';
+  const bpm = Math.min(180, Math.max(50, Math.round(song.bpm || 100)));
+  const rightNotes = song.playableNotes
+    .filter((note) => note.hand === 'right')
+    .map((note, index) => scoreNoteToCompositionNote(note, song.bpm, index));
+  const leftNotes = song.playableNotes
+    .filter((note) => note.hand === 'left')
+    .map((note, index) => scoreNoteToCompositionNote(note, song.bpm, rightNotes.length + index));
+  const now = Date.now();
+  const tracks: CompositionTrack[] = [
+    {
+      id: 'track-right',
+      name: 'Mão Direita',
+      instrument: 'piano',
+      color: '#22d3ee',
+      staff: 1,
+      volume: 0.95,
+      muted: false,
+      solo: false,
+      notes: rightNotes,
+    },
+  ];
+
+  if (leftNotes.length > 0) {
+    tracks.push({
+      id: 'track-left',
+      name: 'Mão Esquerda',
+      instrument: 'piano',
+      color: '#a78bfa',
+      staff: 2,
+      volume: 0.85,
+      muted: false,
+      solo: false,
+      notes: leftNotes,
+    });
+  }
+
+  return {
+    id: `comp-${now}-${Math.random().toString(36).slice(2, 7)}`,
+    profileId: options.profileId,
+    title: `${baseTitle} (Cópia)`,
+    forkedFrom: { songId: options.sourceSongId, title: baseTitle },
+    bpm,
+    timeSignature: {
+      beats: song.timeSignature.beats || 4,
+      beatType: song.timeSignature.beatType || 4,
+    },
+    measureCount: Math.max(8, song.measures.length),
+    gridSubdivision: inferGridSubdivision([...rightNotes, ...leftNotes]),
+    tracks,
+    createdAt: now,
+    updatedAt: now,
+  };
 }
 
 export function exportCompositionXmlFilename(title: string): string {

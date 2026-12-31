@@ -47,6 +47,7 @@ import {
 import {
   CompositionDocument,
   CompositionNote,
+  CompositionTrack,
   GridSubdivision,
   KeyboardLayoutMode,
   MidiDeviceInfo,
@@ -75,6 +76,38 @@ function makeNoteId(): string {
 
 function cloneNotes(notes: CompositionNote[]): CompositionNote[] {
   return notes.map((n) => ({ ...n }));
+}
+
+function cloneTracks(tracks: CompositionTrack[]): CompositionTrack[] {
+  return tracks.map((tr) => ({ ...tr, notes: cloneNotes(tr.notes) }));
+}
+
+function computeFramedMinMidi(notes: CompositionNote[], fallbackMidi = 60): number {
+  if (notes.length === 0) {
+    return Math.max(
+      MIN_KEYBOARD_MIDI,
+      Math.min(MAX_KEYBOARD_MIDI - VISIBLE_SEMITONES + 1, fallbackMidi),
+    );
+  }
+  let low = Infinity;
+  let high = -Infinity;
+  for (const n of notes) {
+    if (n.midiNote < low) low = n.midiNote;
+    if (n.midiNote > high) high = n.midiNote;
+  }
+  const mid = Math.round((low + high) / 2);
+  const targetMin = mid - Math.floor(VISIBLE_SEMITONES / 2);
+  return Math.max(
+    MIN_KEYBOARD_MIDI,
+    Math.min(MAX_KEYBOARD_MIDI - VISIBLE_SEMITONES + 1, targetMin),
+  );
+}
+
+function shortTrackLabel(track: CompositionTrack): string {
+  const lower = track.name.toLowerCase();
+  if (track.staff === 1 || lower.includes('direita')) return 'Mão Dir.';
+  if (track.staff === 2 || lower.includes('esquerda')) return 'Mão Esq.';
+  return track.name;
 }
 
 export interface CompositionStudioProps {
@@ -117,20 +150,25 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
   onToggleMidi,
 }) => {
   const [doc, setDoc] = useState<CompositionDocument>(composition);
+  const [activeTrackId, setActiveTrackId] = useState<string>(
+    () => composition.tracks[0]?.id ?? 'track-piano-1',
+  );
   const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
 
-  // Undo / Redo Stacks (30 steps of track[0].notes snapshots)
-  const [undoStack, setUndoStack] = useState<CompositionNote[][]>([]);
-  const [redoStack, setRedoStack] = useState<CompositionNote[][]>([]);
+  // Undo / Redo Stacks (30 steps of full multi-track snapshots so switching hands is always safe!)
+  const [undoStack, setUndoStack] = useState<CompositionTrack[][]>([]);
+  const [redoStack, setRedoStack] = useState<CompositionTrack[][]>([]);
 
-  // Editor Controls State
+  // Editor Controls State — auto-frame initial vertical octave window onto active track's notes
   const [tool, setTool] = useState<PianoRollTool>('move');
   const [viewMode, setViewMode] = useState<StudioViewMode>('pianoroll');
   const [recordingMode, setRecordingMode] = useState<RecordingMode>('overdub');
   const [snapEnabled, setSnapEnabled] = useState<boolean>(true);
   const [metronomeAudioEnabled, setMetronomeAudioEnabled] = useState<boolean>(true);
   const [micLatencyMs, setMicLatencyMs] = useState<number>(45);
-  const [minMidi, setMinMidi] = useState<number>(60); // Default C4..C6
+  const [minMidi, setMinMidi] = useState<number>(() =>
+    computeFramedMinMidi(composition.tracks[0]?.notes ?? [], 60),
+  );
   const [zoomPxPerBeat, setZoomPxPerBeat] = useState<number>(68);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [isStudioSettingsOpen, setIsStudioSettingsOpen] = useState(false);
@@ -140,7 +178,7 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
   const [isPlaying, setIsPlaying] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [countInBeat, setCountInBeat] = useState<number | null>(null);
-  const [visualBeatDot, setVisualBeatDot] = useState<number>(0); // 1..beats, 0 when idle
+  const [visualBeatDot, setVisualBeatDot] = useState<number>(0);
 
   // High-frequency Refs for 60fps PianoRollCanvas & SheetMusicView
   const currentBeatRef = useRef<number>(0);
@@ -150,7 +188,8 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
   const playedNoteIdsRef = useRef<Set<string>>(new Set());
 
   // Recording take tracking refs (for atomic Undo + Replace range clearing)
-  const takeBeforeNotesRef = useRef<CompositionNote[] | null>(null);
+  const takeBeforeTracksRef = useRef<CompositionTrack[] | null>(null);
+  const takeTargetTrackIdRef = useRef<string>('');
   const takeStartBeatRef = useRef<number>(0);
   const takeRecordedNotesRef = useRef<CompositionNote[]>([]);
   const isCountingInRef = useRef<boolean>(false);
@@ -159,6 +198,8 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
   // Latest state refs for rAF & EventBus closures
   const docRef = useRef(doc);
   docRef.current = doc;
+  const activeTrackIdRef = useRef(activeTrackId);
+  activeTrackIdRef.current = activeTrackId;
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
   const isRecordingRef = useRef(isRecording);
@@ -170,12 +211,15 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
   const micLatencyRef = useRef(micLatencyMs);
   micLatencyRef.current = micLatencyMs;
 
-  // Reset local editor when switching to a different composition ID
+  // Reset local editor & auto-frame octaves whenever switching to a different composition ID (e.g. fresh Fork!)
   const loadedCompIdRef = useRef<string>(composition.id);
   useEffect(() => {
     if (composition.id !== loadedCompIdRef.current) {
       loadedCompIdRef.current = composition.id;
+      const firstTrack = composition.tracks[0];
       setDoc(composition);
+      setActiveTrackId(firstTrack?.id ?? 'track-piano-1');
+      setMinMidi(computeFramedMinMidi(firstTrack?.notes ?? [], 60));
       setUndoStack([]);
       setRedoStack([]);
       setSelectedNoteId(null);
@@ -213,8 +257,23 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
     return () => window.clearTimeout(timer);
   }, [doc, onSaveComposition]);
 
-  // Primary Piano Track Notes
-  const trackNotes = useMemo(() => doc.tracks[0]?.notes ?? [], [doc.tracks]);
+  // Active Track & Ghost Reference Notes from Non-Active Track(s)
+  const activeTrack = useMemo(
+    () => doc.tracks.find((tr) => tr.id === activeTrackId) ?? doc.tracks[0],
+    [doc.tracks, activeTrackId],
+  );
+  const trackNotes = useMemo(() => activeTrack?.notes ?? [], [activeTrack]);
+
+  const ghostNotes = useMemo(() => {
+    const out: Array<{ note: CompositionNote; color: string }> = [];
+    for (const tr of doc.tracks) {
+      if (tr.id === activeTrack?.id || tr.muted) continue;
+      for (const note of tr.notes) {
+        out.push({ note, color: tr.color });
+      }
+    }
+    return out;
+  }, [doc.tracks, activeTrack]);
 
   // Live SheetMusicView SongDocument (generated only when Sheet or Split is open!)
   const sheetSong: SongDocument | null = useMemo(() => {
@@ -225,7 +284,9 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
         id: doc.id,
         level: 4,
         layout: keyboardLayout,
-        subtitleOverride: 'Composição Própria',
+        subtitleOverride: doc.forkedFrom
+          ? `Cópia de ${doc.forkedFrom.title}`
+          : 'Composição Própria',
       });
     } catch (err) {
       console.error('Studio MusicXML preview error:', err);
@@ -233,19 +294,38 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
     }
   }, [doc, viewMode, keyboardLayout]);
 
-  // Immutable helper to update track[0].notes with optional atomic Undo push
-  const applyNotesUpdate = useCallback(
-    (nextNotes: CompositionNote[], pushUndoSnapshot?: CompositionNote[] | null) => {
-      if (pushUndoSnapshot) {
-        setUndoStack((prev) => [...prev.slice(-(MAX_UNDO_STEPS - 1)), cloneNotes(pushUndoSnapshot)]);
+  // Helper to get active track notes from ref
+  const getActiveTrackFromRef = () => {
+    const tracks = docRef.current.tracks;
+    return tracks.find((t) => t.id === activeTrackIdRef.current) ?? tracks[0];
+  };
+
+  // Immutable helper to update active track's notes with optional atomic Undo push
+  const applyActiveTrackNotes = useCallback(
+    (
+      nextNotes: CompositionNote[],
+      pushUndoTracksSnapshot?: CompositionTrack[] | null,
+      targetTrackIdOverride?: string,
+    ) => {
+      if (pushUndoTracksSnapshot) {
+        setUndoStack((prev) => [
+          ...prev.slice(-(MAX_UNDO_STEPS - 1)),
+          cloneTracks(pushUndoTracksSnapshot),
+        ]);
         setRedoStack([]);
       }
       setDoc((prev) => {
-        const nextTracks = prev.tracks.map((tr, idx) =>
-          idx === 0 ? { ...tr, notes: nextNotes } : tr,
+        const targetId =
+          targetTrackIdOverride ??
+          (prev.tracks.some((t) => t.id === activeTrackIdRef.current)
+            ? activeTrackIdRef.current
+            : prev.tracks[0]?.id);
+        const nextTracks = prev.tracks.map((tr) =>
+          tr.id === targetId ? { ...tr, notes: nextNotes } : tr,
         );
+        const allNotes = nextTracks.flatMap((t) => t.notes);
         const neededMeasures = computeRequiredMeasures(
-          nextNotes,
+          allNotes,
           prev.timeSignature,
           prev.measureCount,
         );
@@ -260,43 +340,71 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
     [],
   );
 
-  // Undo / Redo Handlers
+  // Switch Active Track + Auto-Frame 2-Octave Vertical Window onto that hand's notes!
+  const handleSelectTrack = useCallback((track: CompositionTrack) => {
+    setActiveTrackId(track.id);
+    setSelectedNoteId(null);
+    const fallbackMidi = track.staff === 2 ? 36 : 60;
+    setMinMidi(computeFramedMinMidi(track.notes, fallbackMidi));
+  }, []);
+
+  // Toggle Mute on a specific track
+  const handleToggleTrackMute = useCallback((trackId: string) => {
+    setDoc((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((tr) =>
+        tr.id === trackId ? { ...tr, muted: !tr.muted } : tr,
+      ),
+      updatedAt: Date.now(),
+    }));
+  }, []);
+
+  // Undo / Redo Handlers (full multi-track snapshots)
   const handleUndo = useCallback(() => {
     setUndoStack((prev) => {
       if (prev.length === 0) return prev;
-      const previousNotes = prev[prev.length - 1]!;
-      const currentNotes = cloneNotes(docRef.current.tracks[0]?.notes ?? []);
-      setRedoStack((r) => [...r.slice(-(MAX_UNDO_STEPS - 1)), currentNotes]);
-      applyNotesUpdate(previousNotes, null);
+      const previousTracks = prev[prev.length - 1]!;
+      const currentTracks = cloneTracks(docRef.current.tracks);
+      setRedoStack((r) => [...r.slice(-(MAX_UNDO_STEPS - 1)), currentTracks]);
+      setDoc((cur) => ({
+        ...cur,
+        tracks: cloneTracks(previousTracks),
+        updatedAt: Date.now(),
+      }));
       setSelectedNoteId(null);
       return prev.slice(0, -1);
     });
-  }, [applyNotesUpdate]);
+  }, []);
 
   const handleRedo = useCallback(() => {
     setRedoStack((prev) => {
       if (prev.length === 0) return prev;
-      const nextNotes = prev[prev.length - 1]!;
-      const currentNotes = cloneNotes(docRef.current.tracks[0]?.notes ?? []);
-      setUndoStack((u) => [...u.slice(-(MAX_UNDO_STEPS - 1)), currentNotes]);
-      applyNotesUpdate(nextNotes, null);
+      const nextTracks = prev[prev.length - 1]!;
+      const currentTracks = cloneTracks(docRef.current.tracks);
+      setUndoStack((u) => [...u.slice(-(MAX_UNDO_STEPS - 1)), currentTracks]);
+      setDoc((cur) => ({
+        ...cur,
+        tracks: cloneTracks(nextTracks),
+        updatedAt: Date.now(),
+      }));
       setSelectedNoteId(null);
       return prev.slice(0, -1);
     });
-  }, [applyNotesUpdate]);
+  }, []);
 
-  // 1-Tap Quantize ("🧲 Encaixar")
+  // 1-Tap Quantize ("🧲 Encaixar") on active track
   const handleQuantize = useCallback(() => {
-    const cur = docRef.current.tracks[0]?.notes ?? [];
-    if (cur.length === 0) return;
-    const quantized = quantizeNotes(cur, docRef.current.gridSubdivision);
-    applyNotesUpdate(quantized, cur);
-  }, [applyNotesUpdate]);
+    const active = getActiveTrackFromRef();
+    if (!active || active.notes.length === 0) return;
+    const quantized = quantizeNotes(active.notes, docRef.current.gridSubdivision);
+    applyActiveTrackNotes(quantized, docRef.current.tracks, active.id);
+  }, [applyActiveTrackNotes]);
 
   // PianoRollCanvas Edit Callbacks
   const handleAddNote = useCallback(
     (midiNote: number, startBeat: number, durationBeats: number) => {
-      const cur = docRef.current.tracks[0]?.notes ?? [];
+      const active = getActiveTrackFromRef();
+      if (!active) return;
       const newNote: CompositionNote = {
         id: makeNoteId(),
         midiNote,
@@ -304,72 +412,84 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
         durationBeats: Math.max(0.25, durationBeats),
         velocity: 0.85,
       };
-      applyNotesUpdate([...cur, newNote], cur);
+      applyActiveTrackNotes([...active.notes, newNote], docRef.current.tracks, active.id);
       setSelectedNoteId(newNote.id);
     },
-    [applyNotesUpdate],
+    [applyActiveTrackNotes],
   );
 
   const handlePreviewUpdateNote = useCallback(
     (noteId: string, patch: Partial<CompositionNote>) => {
-      setDoc((prev) => ({
-        ...prev,
-        tracks: prev.tracks.map((tr, idx) =>
-          idx === 0
-            ? {
-                ...tr,
-                notes: tr.notes.map((n) => (n.id === noteId ? { ...n, ...patch } : n)),
-              }
-            : tr,
-        ),
-        updatedAt: Date.now(),
-      }));
+      setDoc((prev) => {
+        const targetId = prev.tracks.some((t) => t.id === activeTrackIdRef.current)
+          ? activeTrackIdRef.current
+          : prev.tracks[0]?.id;
+        return {
+          ...prev,
+          tracks: prev.tracks.map((tr) =>
+            tr.id === targetId
+              ? {
+                  ...tr,
+                  notes: tr.notes.map((n) => (n.id === noteId ? { ...n, ...patch } : n)),
+                }
+              : tr,
+          ),
+          updatedAt: Date.now(),
+        };
+      });
     },
     [],
   );
 
-  const handleCommitNoteEdit = useCallback(
-    (beforeNotes: CompositionNote[]) => {
-      const cur = docRef.current.tracks[0]?.notes ?? [];
-      setUndoStack((prev) => [...prev.slice(-(MAX_UNDO_STEPS - 1)), cloneNotes(beforeNotes)]);
-      setRedoStack([]);
-      const needed = computeRequiredMeasures(
-        cur,
-        docRef.current.timeSignature,
-        docRef.current.measureCount,
-      );
-      if (needed > docRef.current.measureCount) {
-        setDoc((prev) => ({ ...prev, measureCount: needed, updatedAt: Date.now() }));
-      }
-    },
-    [],
-  );
+  const handleCommitNoteEdit = useCallback((beforeActiveNotes: CompositionNote[]) => {
+    const active = getActiveTrackFromRef();
+    if (!active) return;
+    // Build the exact multi-track snapshot before this drag/resize started
+    const beforeTracks = docRef.current.tracks.map((tr) =>
+      tr.id === active.id
+        ? { ...tr, notes: cloneNotes(beforeActiveNotes) }
+        : { ...tr, notes: cloneNotes(tr.notes) },
+    );
+    setUndoStack((prev) => [...prev.slice(-(MAX_UNDO_STEPS - 1)), beforeTracks]);
+    setRedoStack([]);
+    const allNotes = docRef.current.tracks.flatMap((t) => t.notes);
+    const needed = computeRequiredMeasures(
+      allNotes,
+      docRef.current.timeSignature,
+      docRef.current.measureCount,
+    );
+    if (needed > docRef.current.measureCount) {
+      setDoc((prev) => ({ ...prev, measureCount: needed, updatedAt: Date.now() }));
+    }
+  }, []);
 
   const handleDeleteNote = useCallback(
     (noteId: string) => {
-      const cur = docRef.current.tracks[0]?.notes ?? [];
-      const filtered = cur.filter((n) => n.id !== noteId);
-      if (filtered.length === cur.length) return;
-      applyNotesUpdate(filtered, cur);
+      const active = getActiveTrackFromRef();
+      if (!active) return;
+      const filtered = active.notes.filter((n) => n.id !== noteId);
+      if (filtered.length === active.notes.length) return;
+      applyActiveTrackNotes(filtered, docRef.current.tracks, active.id);
       setSelectedNoteId((sel) => (sel === noteId ? null : sel));
     },
-    [applyNotesUpdate],
+    [applyActiveTrackNotes],
   );
 
   const handleDuplicateNote = useCallback(
     (noteId: string) => {
-      const cur = docRef.current.tracks[0]?.notes ?? [];
-      const target = cur.find((n) => n.id === noteId);
+      const active = getActiveTrackFromRef();
+      if (!active) return;
+      const target = active.notes.find((n) => n.id === noteId);
       if (!target) return;
       const copy: CompositionNote = {
         ...target,
         id: makeNoteId(),
         startBeat: target.startBeat + target.durationBeats,
       };
-      applyNotesUpdate([...cur, copy], cur);
+      applyActiveTrackNotes([...active.notes, copy], docRef.current.tracks, active.id);
       setSelectedNoteId(copy.id);
     },
-    [applyNotesUpdate],
+    [applyActiveTrackNotes],
   );
 
   const handlePreviewNote = useCallback(
@@ -388,7 +508,7 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
     playedNoteIdsRef.current.clear();
   }, []);
 
-  // Octave Controls & Smart Frame Notes ("🎯 Enquadrar Notas")
+  // Octave Controls & Smart Frame Notes ("🎯 Enquadrar")
   const handleShiftOctave = useCallback((deltaOctaves: number) => {
     setMinMidi((prev) =>
       Math.max(
@@ -399,32 +519,15 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
   }, []);
 
   const handleFrameNotes = useCallback(() => {
-    const cur = docRef.current.tracks[0]?.notes ?? [];
-    if (cur.length === 0) {
-      setMinMidi(60); // Default C4..C6
-      return;
-    }
-    let low = Infinity;
-    let high = -Infinity;
-    for (const n of cur) {
-      if (n.midiNote < low) low = n.midiNote;
-      if (n.midiNote > high) high = n.midiNote;
-    }
-    const mid = Math.round((low + high) / 2);
-    const targetMin = mid - Math.floor(VISIBLE_SEMITONES / 2);
-    setMinMidi(
-      Math.max(
-        MIN_KEYBOARD_MIDI,
-        Math.min(MAX_KEYBOARD_MIDI - VISIBLE_SEMITONES + 1, targetMin),
-      ),
-    );
+    const active = getActiveTrackFromRef();
+    const fallback = active?.staff === 2 ? 36 : 60;
+    setMinMidi(computeFramedMinMidi(active?.notes ?? [], fallback));
   }, []);
 
-  // Stop Playback / Commit Atomic Recording Take
+  // Stop Playback / Commit Atomic Recording Take to Active Track
   const stopTransport = useCallback(() => {
     if (isRecordingRef.current) {
       const endBeat = currentBeatRef.current;
-      // Flush any still-held live recording notes
       liveRecordingNotesRef.current.forEach((lr) => {
         const dur = Math.max(0.25, endBeat - lr.startBeat);
         takeRecordedNotesRef.current.push({
@@ -437,18 +540,27 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
       });
       liveRecordingNotesRef.current.clear();
 
-      const beforeNotes = takeBeforeNotesRef.current;
+      const beforeTracks = takeBeforeTracksRef.current;
+      const targetTrackId = takeTargetTrackIdRef.current;
       const recorded = takeRecordedNotesRef.current;
-      if (beforeNotes && (recorded.length > 0 || recordingModeRef.current === 'replace')) {
-        let baseNotes = beforeNotes;
+      const beforeTargetNotes =
+        beforeTracks?.find((t) => t.id === targetTrackId)?.notes ?? null;
+
+      if (
+        beforeTracks &&
+        beforeTargetNotes &&
+        (recorded.length > 0 || recordingModeRef.current === 'replace')
+      ) {
+        let baseNotes = beforeTargetNotes;
         if (recordingModeRef.current === 'replace' && endBeat > takeStartBeatRef.current) {
-          baseNotes = clearNotesInRange(beforeNotes, takeStartBeatRef.current, endBeat);
+          baseNotes = clearNotesInRange(beforeTargetNotes, takeStartBeatRef.current, endBeat);
         }
         const merged = [...baseNotes, ...recorded].sort((a, b) => a.startBeat - b.startBeat);
-        applyNotesUpdate(merged, beforeNotes);
+        applyActiveTrackNotes(merged, beforeTracks, targetTrackId);
       }
 
-      takeBeforeNotesRef.current = null;
+      takeBeforeTracksRef.current = null;
+      takeTargetTrackIdRef.current = '';
       takeRecordedNotesRef.current = [];
       isCountingInRef.current = false;
       setIsRecording(false);
@@ -458,7 +570,7 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
     setIsPlaying(false);
     setVisualBeatDot(0);
     playedNoteIdsRef.current.clear();
-  }, [applyNotesUpdate]);
+  }, [applyActiveTrackNotes]);
 
   // Toggle Play ("▶ Ouvir" / "⏸")
   const handleTogglePlay = useCallback(() => {
@@ -485,8 +597,11 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
       return;
     }
 
-    const curNotes = cloneNotes(docRef.current.tracks[0]?.notes ?? []);
-    takeBeforeNotesRef.current = curNotes;
+    const active = getActiveTrackFromRef();
+    if (!active) return;
+
+    takeBeforeTracksRef.current = cloneTracks(docRef.current.tracks);
+    takeTargetTrackIdRef.current = active.id;
     takeStartBeatRef.current = currentBeatRef.current;
     takeRecordedNotesRef.current = [];
     liveRecordingNotesRef.current.clear();
@@ -507,13 +622,11 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
     const unsubOn = eventBus.onNoteOn((event: NoteEvent) => {
       activeMidisRef.current.add(event.midiNote);
 
-      // Immediate audio for virtual keyboard input (never double-play real piano Mic/MIDI)
       if (event.source === 'virtual' && synth) {
         void synth.resume();
         synth.noteOn(event.midiNote, event.velocity);
       }
 
-      // Live capture when recording & count-in has finished
       if (isRecordingRef.current && !isCountingInRef.current) {
         const latencyMs =
           event.source === 'mic'
@@ -560,21 +673,21 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
         };
         takeRecordedNotesRef.current.push(finishedNote);
 
-        // Immediately show committed note in track preview during the take!
+        const targetId = takeTargetTrackIdRef.current || activeTrackIdRef.current;
         setDoc((prev) => {
-          const curTrackNotes = prev.tracks[0]?.notes ?? [];
-          const nextNotes = [...curTrackNotes, finishedNote];
+          const nextTracks = prev.tracks.map((tr) =>
+            tr.id === targetId ? { ...tr, notes: [...tr.notes, finishedNote] } : tr,
+          );
+          const allNotes = nextTracks.flatMap((t) => t.notes);
           const needed = computeRequiredMeasures(
-            nextNotes,
+            allNotes,
             prev.timeSignature,
             prev.measureCount,
           );
           return {
             ...prev,
             measureCount: needed,
-            tracks: prev.tracks.map((tr, idx) =>
-              idx === 0 ? { ...tr, notes: nextNotes } : tr,
-            ),
+            tracks: nextTracks,
           };
         });
       }
@@ -586,7 +699,7 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
     };
   }, [eventBus, synth]);
 
-  // Studio Playback, Count-In, Auto-Expand & Safe High-Frequency Metronome Loop
+  // Studio Multi-Hand Playback, Count-In, Auto-Expand & Safe High-Frequency Metronome Loop
   useEffect(() => {
     let rafId = 0;
     let lastFrameTs = performance.now();
@@ -640,7 +753,6 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
           currentBeatRef.current = nextBeat;
           currentTimeMsRef.current = beatToMs(nextBeat, curDoc.bpm);
 
-          // Visual + Optional Audio Studio Metronome Pulse
           const beatsInBarCount = Math.max(1, curDoc.timeSignature.beats);
           const beatUnit = curDoc.timeSignature.beatType === 8 ? 0.5 : 1;
           const absoluteBeatIndex = Math.floor(nextBeat / beatUnit);
@@ -653,33 +765,46 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
             }
           }
 
-          // 3. Play Existing Track Notes (during Playback or Overdub Recording)
-          const notes = curDoc.tracks[0]?.notes ?? [];
-          const suppressRange = isRecordingRef.current && recordingModeRef.current === 'replace';
-          for (const n of notes) {
-            if (playedNoteIdsRef.current.has(n.id)) continue;
-            if (
-              suppressRange &&
-              n.startBeat >= takeStartBeatRef.current - 0.02 &&
-              !takeRecordedNotesRef.current.some((rn) => rn.id === n.id)
-            ) {
-              continue;
-            }
-            if (n.startBeat <= nextBeat && n.startBeat >= nextBeat - 0.35) {
-              playedNoteIdsRef.current.add(n.id);
-              // Avoid double-triggering notes we just recorded during this same take
+          // 3. Play ALL Non-Muted Tracks (Full Two-Hand Playback!)
+          const hasSolo = curDoc.tracks.some((tr) => tr.solo);
+          const targetRecTrackId = takeTargetTrackIdRef.current || activeTrackIdRef.current;
+          const isReplaceMode =
+            isRecordingRef.current && recordingModeRef.current === 'replace';
+
+          for (const tr of curDoc.tracks) {
+            const audible = hasSolo ? tr.solo && !tr.muted : !tr.muted;
+            if (!audible) continue;
+
+            for (const n of tr.notes) {
+              const playKey = `${tr.id}:${n.id}`;
+              if (playedNoteIdsRef.current.has(playKey)) continue;
+
+              // In Replace mode, suppress only the active track's old notes in the recorded span
               if (
-                isRecordingRef.current &&
-                takeRecordedNotesRef.current.some((rn) => rn.id === n.id)
+                isReplaceMode &&
+                tr.id === targetRecTrackId &&
+                n.startBeat >= takeStartBeatRef.current - 0.02 &&
+                !takeRecordedNotesRef.current.some((rn) => rn.id === n.id)
               ) {
                 continue;
               }
-              const durMs = Math.max(80, beatToMs(n.durationBeats, curDoc.bpm));
-              synth?.playNote(n.midiNote, durMs, n.velocity * 0.85);
+
+              if (n.startBeat <= nextBeat && n.startBeat >= nextBeat - 0.35) {
+                playedNoteIdsRef.current.add(playKey);
+                if (
+                  isRecordingRef.current &&
+                  tr.id === targetRecTrackId &&
+                  takeRecordedNotesRef.current.some((rn) => rn.id === n.id)
+                ) {
+                  continue;
+                }
+                const durMs = Math.max(80, beatToMs(n.durationBeats, curDoc.bpm));
+                synth?.playNote(n.midiNote, durMs, n.velocity * tr.volume * 0.85);
+              }
             }
           }
 
-          // 4. Auto-Expand Measure Count (+4 measures) while Recording near the end!
+          // 4. Auto-Expand Measure Count (+4 measures) while Recording near the end
           const totalBeats = curDoc.measureCount * beatsPerBar;
           if (isRecordingRef.current && nextBeat >= totalBeats - beatsPerBar) {
             setDoc((prev) => ({
@@ -688,7 +813,6 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
               updatedAt: Date.now(),
             }));
           } else if (!isRecordingRef.current && nextBeat >= totalBeats) {
-            // Stop cleanly at end of playback
             currentBeatRef.current = 0;
             currentTimeMsRef.current = 0;
             playedNoteIdsRef.current.clear();
@@ -713,7 +837,9 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
   const handleExportMusicXml = useCallback(() => {
     const xml = compositionToMusicXml(docRef.current);
     const filename = exportCompositionXmlFilename(docRef.current.title);
-    const blob = new Blob([xml], { type: 'application/vnd.recordare.musicxml+xml;charset=utf-8' });
+    const blob = new Blob([xml], {
+      type: 'application/vnd.recordare.musicxml+xml;charset=utf-8',
+    });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -724,7 +850,6 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
     URL.revokeObjectURL(url);
   }, []);
 
-  // Cycle Studio View ('pianoroll' -> 'sheet' -> 'split' on tablets)
   const handleCycleViewMode = () => {
     setViewMode((prev) => {
       if (isCompactHeight) {
@@ -804,14 +929,16 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
                 ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
                 : 'bg-gradient-to-r from-emerald-400 to-cyan-400 hover:from-emerald-300 hover:to-cyan-300 text-slate-950'
             }`}
-            title={isPlaying ? 'Pausar' : 'Ouvir composição'}
+            title={isPlaying ? 'Pausar' : 'Ouvir composição (todas as mãos ativas)'}
           >
             {isPlaying && !isRecording ? (
               <Pause className="w-[18px] h-[18px] fill-current" />
             ) : (
               <Play className="w-[18px] h-[18px] fill-current" />
             )}
-            <span className="hidden sm:inline">{isPlaying && !isRecording ? 'Pausar' : 'Ouvir'}</span>
+            <span className="hidden sm:inline">
+              {isPlaying && !isRecording ? 'Pausar' : 'Ouvir'}
+            </span>
           </button>
 
           <button
@@ -822,7 +949,11 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
                 ? 'bg-rose-500 hover:bg-rose-400 border-rose-300 text-white animate-pulse shadow-[0_0_20px_rgba(244,63,94,0.65)]'
                 : 'bg-rose-500/20 hover:bg-rose-500/30 border-rose-400/60 text-rose-100'
             }`}
-            title={isRecording ? 'Parar gravação' : 'Gravar notas ao vivo (com 1 compasso de contagem)'}
+            title={
+              isRecording
+                ? 'Parar gravação'
+                : 'Gravar notas ao vivo na trilha selecionada'
+            }
           >
             {isRecording ? (
               <Square className="w-4 h-4 fill-current" />
@@ -892,7 +1023,7 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
             disabled={trackNotes.length === 0}
             onClick={handleQuantize}
             className="min-h-[44px] px-2.5 rounded-xl bg-slate-800/85 hover:bg-slate-700 disabled:opacity-35 border border-slate-700/80 text-cyan-200 font-display text-xs font-bold flex items-center gap-1 transition cursor-pointer disabled:cursor-default"
-            title="Encaixar todas as notas na grade (Quantizar)"
+            title="Encaixar todas as notas desta mão na grade (Quantizar)"
           >
             <Magnet className="w-4 h-4 text-cyan-300 shrink-0" />
             <span className="hidden xl:inline">Encaixar</span>
@@ -926,7 +1057,11 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
                 ? 'bg-emerald-500/20 border-emerald-400/65 text-emerald-100'
                 : 'bg-slate-800/90 hover:bg-slate-700 border-slate-700/85 text-slate-100'
             }`}
-            title={isMicConnected ? 'Microfone ativo' : 'Ativar microfone para gravar do Revas KB-330'}
+            title={
+              isMicConnected
+                ? 'Microfone ativo'
+                : 'Ativar microfone para gravar do Revas KB-330'
+            }
           >
             {isMicConnected ? (
               <Mic className="w-[18px] h-[18px] text-emerald-400 shrink-0" />
@@ -960,9 +1095,9 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
         </div>
       </header>
 
-      {/* 2. PULSING VISUAL METRONOME & OCTAVE / ZOOM CONTROL STRIP (44px tall!) */}
-      <div className="min-h-[46px] px-2 sm:px-3 py-1 border-b border-slate-800/85 bg-[#070b18] flex items-center justify-between gap-2 overflow-x-auto studio-scroll shrink-0">
-        {/* Left: Pulsing Beat Dots + BPM + TimeSig + Overdub/Replace */}
+      {/* 2. PULSING VISUAL METRONOME + MULTI-HAND TRACK SWITCHER + OCTAVE / ZOOM STRIP */}
+      <div className="min-h-[48px] px-2 sm:px-3 py-1 border-b border-slate-800/85 bg-[#070b18] flex items-center justify-between gap-2 overflow-x-auto studio-scroll shrink-0">
+        {/* Left: Beat Dots + Multi-Hand Track Switcher (Mão Dir. / Mão Esq.) + BPM + Overdub/Replace */}
         <div className="flex items-center gap-2 shrink-0">
           {/* Pulsing Visual Metronome Dots */}
           <div
@@ -989,10 +1124,65 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
             })}
           </div>
 
+          {/* Two-Hand Track Switcher (when doc has multiple tracks, e.g. forked songs!) */}
+          {doc.tracks.length > 1 && (
+            <div className="flex items-center gap-1 bg-slate-900/95 border border-slate-800 rounded-xl p-0.5">
+              {doc.tracks.map((tr) => {
+                const isSelected = tr.id === activeTrack?.id;
+                const isLeft = tr.staff === 2 || tr.name.toLowerCase().includes('esquerda');
+                return (
+                  <div
+                    key={tr.id}
+                    className={`flex items-center rounded-lg border transition ${
+                      isSelected
+                        ? isLeft
+                          ? 'bg-violet-500/25 border-violet-400/70 text-violet-100'
+                          : 'bg-cyan-500/22 border-cyan-400/70 text-cyan-100'
+                        : 'border-transparent text-slate-300 hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTrack(tr)}
+                      className="min-h-[40px] px-2.5 flex items-center gap-1.5 font-display text-xs font-extrabold cursor-pointer"
+                      title={`Editar ${tr.name} (${tr.notes.length} notas)`}
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: tr.color || (isLeft ? '#a78bfa' : '#22d3ee') }}
+                      />
+                      <span>{shortTrackLabel(tr)}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleToggleTrackMute(tr.id);
+                      }}
+                      className={`min-h-[40px] min-w-[34px] flex items-center justify-center rounded-r-lg transition cursor-pointer ${
+                        tr.muted
+                          ? 'text-slate-500 hover:text-slate-300'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                      title={tr.muted ? `Desmutar ${tr.name}` : `Silenciar ${tr.name}`}
+                      aria-label={tr.muted ? `Desmutar ${tr.name}` : `Silenciar ${tr.name}`}
+                    >
+                      {tr.muted ? (
+                        <VolumeX className="w-3.5 h-3.5" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() => setIsStudioSettingsOpen(true)}
-            className="min-h-[38px] px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 font-mono-num text-xs font-bold text-cyan-200 transition cursor-pointer"
+            className="min-h-[40px] px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 font-mono-num text-xs font-bold text-cyan-200 transition cursor-pointer"
           >
             {doc.bpm} BPM · {doc.timeSignature.beats}/{doc.timeSignature.beatType}
           </button>
@@ -1002,7 +1192,7 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
             onClick={() =>
               setRecordingMode((prev) => (prev === 'overdub' ? 'replace' : 'overdub'))
             }
-            className={`min-h-[38px] px-2.5 rounded-lg border font-display text-xs font-bold flex items-center gap-1 transition cursor-pointer ${
+            className={`min-h-[40px] px-2.5 rounded-lg border font-display text-xs font-bold flex items-center gap-1 transition cursor-pointer ${
               recordingMode === 'overdub'
                 ? 'bg-emerald-500/15 border-emerald-400/45 text-emerald-200'
                 : 'bg-amber-500/15 border-amber-400/45 text-amber-200'
@@ -1023,7 +1213,7 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
               type="button"
               disabled={undoStack.length === 0}
               onClick={handleUndo}
-              className="min-h-[38px] min-w-[38px] rounded-lg bg-slate-900 border border-slate-800 disabled:opacity-35 text-slate-200 flex items-center justify-center"
+              className="min-h-[40px] min-w-[40px] rounded-lg bg-slate-900 border border-slate-800 disabled:opacity-35 text-slate-200 flex items-center justify-center"
               aria-label="Desfazer"
             >
               <Undo2 className="w-4 h-4" />
@@ -1032,7 +1222,7 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
               type="button"
               disabled={trackNotes.length === 0}
               onClick={handleQuantize}
-              className="min-h-[38px] min-w-[38px] rounded-lg bg-slate-900 border border-slate-800 disabled:opacity-35 text-cyan-300 flex items-center justify-center"
+              className="min-h-[40px] min-w-[40px] rounded-lg bg-slate-900 border border-slate-800 disabled:opacity-35 text-cyan-300 flex items-center justify-center"
               aria-label="Encaixar no tempo"
             >
               <Magnet className="w-4 h-4" />
@@ -1046,7 +1236,7 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
             type="button"
             onClick={() => handleShiftOctave(1)}
             disabled={minMidi >= MAX_KEYBOARD_MIDI - VISIBLE_SEMITONES + 1}
-            className="min-h-[38px] px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-35 border border-slate-800 text-slate-200 font-display text-xs font-bold flex items-center gap-1 transition cursor-pointer"
+            className="min-h-[40px] px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-35 border border-slate-800 text-slate-200 font-display text-xs font-bold flex items-center gap-1 transition cursor-pointer"
             title="Subir 1 oitava na grade"
           >
             <ArrowUp className="w-3.5 h-3.5 text-cyan-300" />
@@ -1057,7 +1247,7 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
             type="button"
             onClick={() => handleShiftOctave(-1)}
             disabled={minMidi <= MIN_KEYBOARD_MIDI}
-            className="min-h-[38px] px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-35 border border-slate-800 text-slate-200 font-display text-xs font-bold flex items-center gap-1 transition cursor-pointer"
+            className="min-h-[40px] px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-35 border border-slate-800 text-slate-200 font-display text-xs font-bold flex items-center gap-1 transition cursor-pointer"
             title="Descer 1 oitava na grade"
           >
             <ArrowDown className="w-3.5 h-3.5 text-cyan-300" />
@@ -1067,8 +1257,8 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
           <button
             type="button"
             onClick={handleFrameNotes}
-            className="min-h-[38px] px-2.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/45 text-cyan-100 font-display text-xs font-bold flex items-center gap-1 transition cursor-pointer"
-            title="Centralizar janela vertical nas notas gravadas"
+            className="min-h-[40px] px-2.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/45 text-cyan-100 font-display text-xs font-bold flex items-center gap-1 transition cursor-pointer"
+            title="Centralizar janela vertical nas notas desta mão"
           >
             <Target className="w-3.5 h-3.5 text-cyan-300" />
             <span className="hidden md:inline">Enquadrar</span>
@@ -1078,7 +1268,7 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
             <button
               type="button"
               onClick={() => setZoomPxPerBeat((z) => Math.max(36, z - 12))}
-              className="min-h-[34px] min-w-[34px] rounded-md hover:bg-slate-800 text-slate-300 flex items-center justify-center cursor-pointer"
+              className="min-h-[36px] min-w-[36px] rounded-md hover:bg-slate-800 text-slate-300 flex items-center justify-center cursor-pointer"
               title="Diminuir zoom horizontal"
               aria-label="Diminuir zoom"
             >
@@ -1087,7 +1277,7 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
             <button
               type="button"
               onClick={() => setZoomPxPerBeat((z) => Math.min(120, z + 12))}
-              className="min-h-[34px] min-w-[34px] rounded-md hover:bg-slate-800 text-slate-300 flex items-center justify-center cursor-pointer"
+              className="min-h-[36px] min-w-[36px] rounded-md hover:bg-slate-800 text-slate-300 flex items-center justify-center cursor-pointer"
               title="Aumentar zoom horizontal"
               aria-label="Aumentar zoom"
             >
@@ -1099,7 +1289,6 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
 
       {/* 3. MAIN WORKSPACE: Sheet Music (Split/Full) + 60fps Touch Piano Roll */}
       <section className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
-        {/* Sheet Music Preview inside Studio */}
         {viewMode !== 'pianoroll' && (
           <div
             className={
@@ -1122,11 +1311,12 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
           </div>
         )}
 
-        {/* Touch Piano Roll Canvas */}
         {viewMode !== 'sheet' && (
           <div className="flex-1 min-h-0 relative">
             <PianoRollCanvas
               notes={trackNotes}
+              ghostNotes={ghostNotes}
+              trackColor={activeTrack?.color ?? '#22d3ee'}
               timeSignature={doc.timeSignature}
               measureCount={doc.measureCount}
               gridSubdivision={doc.gridSubdivision}
@@ -1183,14 +1373,21 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
             <div className="h-1.5 w-full bg-gradient-to-r from-violet-400 via-cyan-400 to-emerald-400 shrink-0" />
 
             <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3 border-b border-slate-800 bg-[#080e1f] shrink-0">
-              <h2 className="font-display font-extrabold text-base sm:text-lg text-white flex items-center gap-2">
-                <SlidersHorizontal className="w-5 h-5 text-cyan-300" />
-                Ajustes do Estúdio
-              </h2>
+              <div className="min-w-0">
+                <h2 className="font-display font-extrabold text-base sm:text-lg text-white flex items-center gap-2">
+                  <SlidersHorizontal className="w-5 h-5 text-cyan-300 shrink-0" />
+                  <span>Ajustes do Estúdio</span>
+                </h2>
+                {doc.forkedFrom && (
+                  <p className="mt-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-500/18 border border-violet-400/45 text-violet-200 font-display text-[11px] font-semibold">
+                    🍴 Cópia de {doc.forkedFrom.title}
+                  </p>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setIsStudioSettingsOpen(false)}
-                className="min-h-[44px] min-w-[44px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-display text-sm font-bold flex items-center justify-center gap-1 cursor-pointer"
+                className="min-h-[44px] min-w-[44px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-display text-sm font-bold flex items-center justify-center gap-1 cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
                 <span className="hidden sm:inline">Fechar</span>

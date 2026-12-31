@@ -219,6 +219,13 @@ export const HomeHub: React.FC<HomeHubProps> = ({
                       <div className="font-display font-extrabold text-sm sm:text-base text-white truncate">
                         {doc.title}
                       </div>
+                      {doc.forkedFrom && (
+                        <div className="mt-1 inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full bg-violet-500/15 border border-violet-400/40 text-violet-200 font-display text-[10px] font-semibold">
+                          <span className="truncate">
+                            🍴 Cópia de {doc.forkedFrom.title}
+                          </span>
+                        </div>
+                      )}
                       <div className="mt-1 flex flex-wrap items-center gap-2.5 text-xs font-mono-num text-slate-400">
                         <span className="flex items-center gap-1 text-cyan-300">
                           <Clock className="w-3.5 h-3.5" />

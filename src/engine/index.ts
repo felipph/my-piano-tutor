@@ -39,4 +39,5 @@ export {
   computeRequiredMeasures,
   compositionToMusicXml,
   exportCompositionXmlFilename,
+  forkMusicXmlToComposition,
 } from './composition-engine';

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { CompositionDocument, CompositionNote } from '@/types/music';
 import {
@@ -8,6 +10,7 @@ import {
   computeRequiredMeasures,
   createEmptyComposition,
   exportCompositionXmlFilename,
+  forkMusicXmlToComposition,
   msToBeat,
   parseMusicXmlToSong,
   quantizeNotes,
@@ -188,5 +191,104 @@ describe('compositionToMusicXml', () => {
     );
     expect(crossed?.startTimeMs).toBeCloseTo(beatToMs(2.5, 90), 5);
     expect(crossed?.durationMs).toBeCloseTo(beatToMs(1, 90), 5);
+  });
+});
+
+describe('forkMusicXmlToComposition', () => {
+  it('forks Lost Woods into two staff tracks with copy metadata', () => {
+    const xmlText = readFileSync(
+      path.join(process.cwd(), 'public/songs/lost-woods.musicxml'),
+      'utf8',
+    );
+    const forked = forkMusicXmlToComposition(xmlText, {
+      profileId: 'profile-1',
+      sourceSongId: 'lost-woods',
+    });
+
+    expect(forked.title.endsWith('(Cópia)')).toBe(true);
+    expect(forked.forkedFrom).toEqual({
+      songId: 'lost-woods',
+      title: "Lost Woods (Saria's Song)",
+    });
+    expect(forked.measureCount).toBe(16);
+    expect(forked.bpm).toBe(132);
+    expect(forked.tracks).toHaveLength(2);
+    expect(forked.tracks[0]).toMatchObject({
+      id: 'track-right',
+      name: 'Mão Direita',
+      staff: 1,
+    });
+    expect(forked.tracks[1]).toMatchObject({
+      id: 'track-left',
+      name: 'Mão Esquerda',
+      staff: 2,
+    });
+    expect(forked.tracks[0]!.notes.length).toBeGreaterThan(0);
+    expect(forked.tracks[1]!.notes.length).toBeGreaterThan(0);
+
+    const midiNotes = forked.tracks.flatMap((track) => track.notes.map((note) => note.midiNote));
+    expect(midiNotes.length).toBeGreaterThan(0);
+    for (const midiNote of midiNotes) {
+      expect(midiNote).toBeGreaterThanOrEqual(36);
+      expect(midiNote).toBeLessThanOrEqual(96);
+    }
+  });
+
+  it('keeps right- and left-hand staves after editing a forked C4 left-hand note', () => {
+    const xmlText = readFileSync(
+      path.join(process.cwd(), 'public/songs/lost-woods.musicxml'),
+      'utf8',
+    );
+    const forked = forkMusicXmlToComposition(xmlText, {
+      profileId: 'profile-1',
+      sourceSongId: 'lost-woods',
+    });
+
+    const rightTrack = forked.tracks.find((track) => track.staff === 1)!;
+    const leftTrack = forked.tracks.find((track) => track.staff === 2)!;
+    const editedRight = {
+      ...rightTrack.notes[0]!,
+      midiNote: 76,
+    };
+    const editedLeft = {
+      ...leftTrack.notes[0]!,
+      midiNote: 60,
+    };
+    const edited: CompositionDocument = {
+      ...forked,
+      tracks: [
+        { ...rightTrack, notes: [editedRight, ...rightTrack.notes.slice(1)] },
+        { ...leftTrack, notes: [editedLeft, ...leftTrack.notes.slice(1)] },
+      ],
+    };
+
+    const xml = compositionToMusicXml(edited);
+    expect(xml).toContain('<staff>1</staff>');
+    expect(xml).toContain('<staff>2</staff>');
+
+    const level1 = parseMusicXmlToSong(xml, { id: edited.id, level: 1, layout: '61-key' });
+    const level4 = parseMusicXmlToSong(xml, { id: edited.id, level: 4, layout: '61-key' });
+
+    expect(level1.measures).toHaveLength(16);
+    expect(level4.measures).toHaveLength(16);
+    expect(level1.playableNotes.every((note) => note.hand === 'right')).toBe(true);
+    expect(level1.backingNotes.some((note) => note.hand === 'left' && note.midiNote === 60)).toBe(
+      true,
+    );
+    expect(level4.backingNotes).toHaveLength(0);
+    expect(level4.playableNotes.some((note) => note.hand === 'right' && note.midiNote === 76)).toBe(
+      true,
+    );
+    expect(level4.playableNotes.some((note) => note.hand === 'left' && note.midiNote === 60)).toBe(
+      true,
+    );
+    expect(
+      level4.playableNotes.some(
+        (note) =>
+          note.hand === 'right' &&
+          note.midiNote === 60 &&
+          Math.abs(note.startTimeMs - editedLeft.startBeat * (60000 / 132)) < 8,
+      ),
+    ).toBe(false);
   });
 });

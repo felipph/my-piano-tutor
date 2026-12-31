@@ -74,6 +74,8 @@ export interface CompositionTrack {
   name: string;
   instrument: TrackInstrument;
   color: string;
+  /** Optional explicit piano staff (1 = Right Hand Treble, 2 = Left Hand Bass) preserved on forked songs */
+  staff?: 1 | 2;
   volume: number; // 0.0..1.0
   muted: boolean;
   solo: boolean;
@@ -84,6 +86,10 @@ export interface CompositionDocument {
   id: string;
   profileId: string;
   title: string;
+  forkedFrom?: {
+    songId: string;
+    title: string;
+  };
   bpm: number; // 50..180
   timeSignature: { beats: number; beatType: number }; // 4/4, 3/4, 6/8
   measureCount: number; // minimum 8; auto-expands during live recording
