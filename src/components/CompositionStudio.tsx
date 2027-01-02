@@ -20,9 +20,11 @@ import {
   Radio,
   Redo2,
   Repeat,
+  SkipBack,
   SlidersHorizontal,
   Square,
   Target,
+  Trash2,
   Undo2,
   Usb,
   Volume2,
@@ -171,6 +173,8 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
   );
   const [zoomPxPerBeat, setZoomPxPerBeat] = useState<number>(68);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
+  const [rewindTrigger, setRewindTrigger] = useState<number>(0);
+  const [showClearConfirm, setShowClearConfirm] = useState<boolean>(false);
   const [isStudioSettingsOpen, setIsStudioSettingsOpen] = useState(false);
   const [isCompactHeight, setIsCompactHeight] = useState(false);
 
@@ -263,6 +267,10 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
     [doc.tracks, activeTrackId],
   );
   const trackNotes = useMemo(() => activeTrack?.notes ?? [], [activeTrack]);
+  const totalNotesCount = useMemo(
+    () => doc.tracks.reduce((sum, tr) => sum + tr.notes.length, 0),
+    [doc.tracks],
+  );
 
   const ghostNotes = useMemo(() => {
     const out: Array<{ note: CompositionNote; color: string }> = [];
@@ -571,6 +579,43 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
     setVisualBeatDot(0);
     playedNoteIdsRef.current.clear();
   }, [applyActiveTrackNotes]);
+
+  // Rewind Playhead & PianoRoll Viewport back to Measure 1 Beat 1 ("⏮")
+  const handleRewindToStart = useCallback(() => {
+    if (isRecordingRef.current || isPlayingRef.current) {
+      stopTransport();
+    }
+    currentBeatRef.current = 0;
+    currentTimeMsRef.current = 0;
+    playedNoteIdsRef.current.clear();
+    setVisualBeatDot(0);
+    setCountInBeat(null);
+    setRewindTrigger((n) => n + 1);
+  }, [stopTransport]);
+
+  // Clear All Notes across all tracks (pushes full multi-track snapshot onto Undo stack for total safety!)
+  const handleConfirmClearAll = useCallback(() => {
+    if (isRecordingRef.current || isPlayingRef.current) {
+      stopTransport();
+    }
+    const beforeTracks = cloneTracks(docRef.current.tracks);
+    setUndoStack((prev) => [...prev.slice(-(MAX_UNDO_STEPS - 1)), beforeTracks]);
+    setRedoStack([]);
+    setDoc((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((tr) => ({ ...tr, notes: [] })),
+      updatedAt: Date.now(),
+    }));
+    setSelectedNoteId(null);
+    currentBeatRef.current = 0;
+    currentTimeMsRef.current = 0;
+    playedNoteIdsRef.current.clear();
+    setVisualBeatDot(0);
+    setCountInBeat(null);
+    setRewindTrigger((n) => n + 1);
+    setShowClearConfirm(false);
+    setIsStudioSettingsOpen(false);
+  }, [stopTransport]);
 
   // Toggle Play ("▶ Ouvir" / "⏸")
   const handleTogglePlay = useCallback(() => {
@@ -919,8 +964,18 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
           </button>
         </div>
 
-        {/* Center-Left: Play/Pause, Record/Stop, Move/Draw Tool Toggle */}
+        {/* Center-Left: Rewind to Start, Play/Pause, Record/Stop, Move/Draw Tool Toggle */}
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleRewindToStart}
+            className="min-h-[44px] min-w-[44px] rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700/85 text-slate-100 flex items-center justify-center transition cursor-pointer shrink-0"
+            title="Voltar ponteiro ao início"
+            aria-label="Voltar ao início"
+          >
+            <SkipBack className="w-[18px] h-[18px] text-cyan-300" />
+          </button>
+
           <button
             type="button"
             onClick={handleTogglePlay}
@@ -1207,6 +1262,19 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
             <span>{recordingMode === 'overdub' ? '➕ Somar' : '🔁 Substituir'}</span>
           </button>
 
+          {/* Clear All Recording Button (opens calm confirmation dialog) */}
+          <button
+            type="button"
+            disabled={totalNotesCount === 0}
+            onClick={() => setShowClearConfirm(true)}
+            className="min-h-[40px] px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-35 border border-slate-800 text-amber-200 font-display text-xs font-bold flex items-center gap-1 transition cursor-pointer disabled:cursor-default"
+            title="Limpar toda a gravação (com confirmação e Desfazer)"
+            aria-label="Limpar gravação"
+          >
+            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden lg:inline">Limpar</span>
+          </button>
+
           {/* Compact Mobile Undo & Quantize shortcuts when md:hidden */}
           <div className="flex md:hidden items-center gap-1">
             <button
@@ -1326,6 +1394,7 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
               minMidi={minMidi}
               zoomPxPerBeat={zoomPxPerBeat}
               selectedNoteId={selectedNoteId}
+              rewindTrigger={rewindTrigger}
               isPlaying={isPlaying}
               isRecording={isRecording}
               currentBeatRef={currentBeatRef}
@@ -1631,6 +1700,69 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
                 >
                   <Download className="w-4 h-4" />
                   <span>Exportar .musicxml</span>
+                </button>
+              </div>
+
+              {/* Clear All Recording Action inside Studio Settings */}
+              <div className="pt-1 border-t border-slate-800/80">
+                <button
+                  type="button"
+                  disabled={totalNotesCount === 0}
+                  onClick={() => setShowClearConfirm(true)}
+                  className="w-full min-h-[48px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-35 border border-amber-400/35 text-amber-200 font-display text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer disabled:cursor-default"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Limpar Toda a Gravação ({totalNotesCount} notas)</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 5. CALM CONFIRMATION DIALOG FOR CLEAR ALL (Zero panic, Undo-protected!) */}
+      {showClearConfirm && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-[#030611]/86 backdrop-blur-md p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar limpeza da gravação"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-gradient-to-b from-[#0e1730] to-[#070c1a] border border-amber-400/45 shadow-[0_24px_80px_rgba(0,0,0,0.9)] overflow-hidden">
+            <div className="h-1.5 w-full bg-gradient-to-r from-amber-400 via-cyan-400 to-violet-400" />
+            <div className="p-5 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-400/45 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5 text-amber-300" />
+                </div>
+                <div className="space-y-1.5">
+                  <h3 className="font-display font-extrabold text-lg text-white">
+                    Limpar toda a gravação?
+                  </h3>
+                  <p className="text-sm text-slate-300 leading-relaxed">
+                    Isso vai remover todas as{' '}
+                    <strong className="text-amber-200">{totalNotesCount} notas</strong> desta
+                    composição e voltar o ponteiro para o início. Se mudar de ideia, você ainda
+                    pode usar <strong className="text-cyan-200">Desfazer (↩️)</strong> logo depois.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowClearConfirm(false)}
+                  className="min-h-[48px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-display text-sm font-bold transition cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmClearAll}
+                  className="min-h-[48px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-display text-sm font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Sim, limpar tudo</span>
                 </button>
               </div>
             </div>

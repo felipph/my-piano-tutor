@@ -35,6 +35,7 @@ export interface PianoRollCanvasProps {
   minMidi: number; // bottom visible MIDI note (36..72); displays 25 semitones upward
   zoomPxPerBeat: number;
   selectedNoteId: string | null;
+  rewindTrigger?: number;
   isPlaying: boolean;
   isRecording: boolean;
   currentBeatRef: React.RefObject<number>;
@@ -122,6 +123,7 @@ export const PianoRollCanvas: React.FC<PianoRollCanvasProps> = ({
   minMidi,
   zoomPxPerBeat,
   selectedNoteId,
+  rewindTrigger = 0,
   isPlaying,
   isRecording,
   currentBeatRef,
@@ -175,6 +177,13 @@ export const PianoRollCanvas: React.FC<PianoRollCanvasProps> = ({
     isPlaying,
     isRecording,
   };
+
+  // Snap horizontal Piano Roll viewport cleanly back to Measure 1 Beat 1 on rewind trigger
+  useEffect(() => {
+    if (rewindTrigger > 0) {
+      scrollLeftRef.current = 0;
+    }
+  }, [rewindTrigger]);
 
   // Clamp scrollLeft when song shrinks or zooms out
   const clampScrollLeft = (candidate: number) => {
