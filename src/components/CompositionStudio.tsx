@@ -68,7 +68,7 @@ import { SheetMusicView } from './SheetMusicView';
 type StudioViewMode = 'pianoroll' | 'sheet' | 'split';
 type RecordingMode = 'overdub' | 'replace';
 
-const MAX_UNDO_STEPS = 30;
+const MAX_UNDO_STEPS = 120;
 const MIN_KEYBOARD_MIDI = 36; // C2
 const MAX_KEYBOARD_MIDI = 96; // C7
 
@@ -560,11 +560,41 @@ export const CompositionStudio: React.FC<CompositionStudioProps> = ({
         (recorded.length > 0 || recordingModeRef.current === 'replace')
       ) {
         let baseNotes = beforeTargetNotes;
-        if (recordingModeRef.current === 'replace' && endBeat > takeStartBeatRef.current) {
+        const didReplace =
+          recordingModeRef.current === 'replace' && endBeat > takeStartBeatRef.current;
+        if (didReplace) {
           baseNotes = clearNotesInRange(beforeTargetNotes, takeStartBeatRef.current, endBeat);
         }
+
+        // Push note-by-note Undo snapshots in chronological recording order so Undo removes 1 recorded note at a time!
+        const stepSnapshots: CompositionTrack[][] = [];
+        const buildSnapshotWithNotes = (notesForTarget: CompositionNote[]): CompositionTrack[] =>
+          beforeTracks.map((tr) =>
+            tr.id === targetTrackId
+              ? { ...tr, notes: cloneNotes(notesForTarget) }
+              : { ...tr, notes: cloneNotes(tr.notes) },
+          );
+
+        if (didReplace && baseNotes.length !== beforeTargetNotes.length) {
+          stepSnapshots.push(cloneTracks(beforeTracks));
+        }
+
+        if (recorded.length > 0) {
+          for (let i = 0; i < recorded.length; i++) {
+            const partial = [...baseNotes, ...recorded.slice(0, i)].sort(
+              (a, b) => a.startBeat - b.startBeat,
+            );
+            stepSnapshots.push(buildSnapshotWithNotes(partial));
+          }
+        }
+
+        if (stepSnapshots.length > 0) {
+          setUndoStack((prev) => [...prev, ...stepSnapshots].slice(-MAX_UNDO_STEPS));
+          setRedoStack([]);
+        }
+
         const merged = [...baseNotes, ...recorded].sort((a, b) => a.startBeat - b.startBeat);
-        applyActiveTrackNotes(merged, beforeTracks, targetTrackId);
+        applyActiveTrackNotes(merged, null, targetTrackId);
       }
 
       takeBeforeTracksRef.current = null;

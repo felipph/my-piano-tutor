@@ -80,7 +80,7 @@ O Estúdio reaproveita 100% a camada plugável já existente no app:
    - **Expansão Automática:** Se o músico continuar tocando ao chegar no último compasso, o estúdio adiciona automaticamente +4 compassos em tempo real sem interromper o *flow*!
    - **Modo `➕ Somar (Overdub)` (Padrão):** Preserva as notas já existentes e soma as novas notas gravadas (ótimo para gravar compassos 1–4, ouvir e depois continuar nos compassos 5–8 ou adicionar harmonia).
    - **Modo `🔁 Substituir Trecho` (Opcional):** Limpa as notas anteriores apenas no intervalo temporal percorrido pela agulha durante aquela tomada.
-   - **Proteção de Tomada:** Cada gravação completa entra como **1 único passo atômico no `↩️ Desfazer (Undo)`** — se não gostou da tomada, 1 toque desfaz a gravação inteira instantaneamente!
+   - **Desfazer Nota a Nota:** As notas gravadas entram sequencialmente na pilha de **`↩️ Desfazer (Undo)`** (até 120 passos), permitindo desfazer **uma nota por vez** (e usar `🗑️ Limpar` com confirmação para apagar tudo de uma vez).
 
 ### 4.3 Metrônomo Seguro para Microfone
 - **Metrônomo Visual Forte:** Indicador luminoso pulsante (`● ○ ○ ○` acompanhando `4/4`, `3/4` ou `6/8`) + destaque vertical do tempo atual na grade.
